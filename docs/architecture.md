@@ -28,11 +28,66 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 
 ### 数据模型（M1）
 
-- `classes` 班级空间：学校、学院、年级、班级、学期、`is_demo`
+- `classes` 班级空间：学校、学院、年级、班级、学期、`public_id`（同学入口的随机编号，12 位、去掉易混字符）、`is_demo`
 - `users` 管理员账号：`username` 全局唯一，`password_hash` 为 scrypt 哈希，`role` 目前是 `owner` / `admin`
 - `sessions` 登录会话：只存 token 的 SHA-256，有过期时间，可整账号清空（改密踢下线）
 - `roster` 班级名单：`class_id + name + student_no` 唯一索引；导入时按学号优先、姓名兜底的规则去重并补全缺失字段
 - `audit_log` 操作日志：谁、什么时候、做了什么
+- `meta` 键值表：目前存 `app_secret`（同学 cookie 的 HMAC 密钥，首次启动自动生成）
+
+### 数据模型（M2 · 文档在线收集）
+
+- `collect_tasks` 收集任务：`title`、`description`、`deadline`、`allow_types`（逗号分隔：doc/sheet/slide/image/archive）、`max_mb`、`status`（open/closed）、`pinned`
+- `collect_task_targets` 应交名单快照：建任务时把当时的在册名单复制进来，之后名单增删不影响旧任务
+- `collect_files` 提交文件：`original_name`、`stored_name`（随机 hex，磁盘文件名从不使用用户输入）、`ext`、`size`、`sha256`、`active`（撤回/删除只置 0，磁盘文件同步 unlink）
+- 文件落在 `DATA_DIR/uploads/<classId>/<stored_name>.<ext>`，权限 0600
+
+## 文档在线收集（M2）
+
+### 两条链路
+
+| 角色 | 入口 | 鉴权 |
+|---|---|---|
+| 管理员 | `#/collect` 列表、`#/collect/:id` 任务详情 | 管理员会话 cookie |
+| 同学 | `#/s/<班级 public_id>` → 选自己的名字 | 免登录；选名后发 `cc_stu` cookie |
+
+- 同学入口链接在「文档收集」页顶部一键复制。`public_id` 是 12 位随机串，相当于「不发到群里就进不来」的邀请码——**它是便利性措施，不是强安全边界**。
+- 选名后服务端签发 HMAC-SHA256 签名的 `cc_stu` cookie（HttpOnly、SameSite=Lax、30 天），内容 `{班级 id, 名单 id, 公开编号, 过期时间}`；每次请求都会回查名单确认该同学仍在册。换人只是清 cookie 重选。
+- **选名免登录防误交、不防冒名**：知道链接的人可以选别人的名字。需要强身份时由班长在任务详情里核对文件内容，或后续开启「个人链接」（规划中）。
+
+### 上传与下载
+
+- 上传走 `POST /api/s/tasks/:id/files?filename=...`，请求体是文件原始二进制（`application/octet-stream`），**不解析 multipart**，零依赖且没有边界解析风险。
+- 校验顺序：同学身份 → 任务存在且属于自己 → 任务处于 open → 文件名清理（去路径分隔符/控制字符）→ 扩展名在全局白名单且属于任务允许类别 → 大小 ≤ 任务 `max_mb`（读请求体时按上限截断，超限 413）→ 非空 → 落盘随机名 → 写库。
+- 下载一律 `Content-Type: application/octet-stream` + `Content-Disposition: attachment` + `nosniff`，浏览器不会把上传内容当网页渲染；文件名用 `filename*=UTF-8''` 保留中文。
+- 管理员：可下载任意文件、删除单个文件（该同学恢复未交，可重传）、删除整个任务（磁盘文件一并清理）。
+- 同学：只能下载/撤回自己的文件，任务关闭后不能上传或撤回。
+- ZIP 导出（`server/zip.js`）：纯 JS 实现的最小 ZIP（STORE 不压缩、UTF-8 文件名），按 `姓名/原文件名` 归档，重名自动加 ` (2)` 后缀；不依赖系统 zip 命令。
+
+### 管理端接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/collect/tasks` | 任务列表（含已交/应交/文件数） |
+| POST | `/api/collect/tasks` | 新建任务（快照应交名单） |
+| GET | `/api/collect/tasks/:id` | 任务详情 + 已交/未交名单 |
+| PATCH | `/api/collect/tasks/:id` | 改标题/说明/截止时间/类型/上限、关闭/重开、置顶 |
+| DELETE | `/api/collect/tasks/:id` | 删除任务及文件 |
+| DELETE | `/api/collect/files/:id` | 删除单个文件 |
+| GET | `/api/collect/files/:id/download` | 下载单个文件 |
+| GET | `/api/collect/tasks/:id/zip` | 打包导出全部文件 |
+
+### 同学端接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/s/class/:publicId` | 班级名 + 名单（仅姓名/学号）用于选名字 |
+| POST | `/api/s/enter` | 选名字，签发 `cc_stu` cookie |
+| POST | `/api/s/leave` | 清除 cookie（换人） |
+| GET | `/api/s/me` | 我的任务列表与已交文件 |
+| POST | `/api/s/tasks/:id/files` | 上传文件（原始二进制） |
+| DELETE | `/api/s/files/:id` | 撤回自己的文件 |
+| GET | `/api/s/files/:id/download` | 下载自己的文件 |
 
 ## 前端
 
@@ -87,7 +142,7 @@ WorkBuddy AI 邮箱（Agent Mail，地址形如 `xxxx@agent.qq.com`）是绑定�
 | 角色 | 怎么用 | 说明 |
 |---|---|---|
 | 管理员（班长 / 班委） | 账号 + 密码登录 | 可多个；后续支持添加/停用与按人日志 |
-| 同学 | 免登录，打开班级分享链接选自己名字 | 业务模块（收集、看板、树洞）接入时实现 |
+| 同学 | 打开班级入口链接，选自己的名字 | 免登录；通过签名 cookie 记住选择，见「文档在线收集」 |
 
 ## WorkBuddy 联动（M3 规划）
 

@@ -1,11 +1,74 @@
-import { HttpError, fail, readJson, parseCookies, serializeCookie, sendJson, sendError } from './http.js';
-import { hashPassword, verifyPassword, passwordProblem, newSessionToken, sha256Hex } from './security.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { HttpError, fail, readJson, readBinary, parseCookies, serializeCookie, sendJson, sendError } from './http.js';
+import { hashPassword, verifyPassword, passwordProblem, newSessionToken, sha256Hex, signValue, verifyValue } from './security.js';
 import { parseRosterText } from './roster.js';
+import { buildZip, safeName } from './zip.js';
 
 const COOKIE_NAME = 'cc_session';
+const STUDENT_COOKIE = 'cc_stu';
+const STUDENT_COOKIE_DAYS = 30;
 const USERNAME_RE = /^[A-Za-z][A-Za-z0-9_.-]{2,31}$/;
 
+/** 收集任务允许的文件类别：键存库，值是扩展名白名单（不含 html/svg/js 等可执行内容） */
+const FILE_TYPES = {
+  doc: { label: '文档', exts: ['pdf', 'doc', 'docx', 'wps', 'txt', 'md', 'rtf', 'odt'] },
+  sheet: { label: '表格', exts: ['xls', 'xlsx', 'csv', 'et', 'ods'] },
+  slide: { label: '演示', exts: ['ppt', 'pptx', 'dps', 'odp'] },
+  image: { label: '图片', exts: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif'] },
+  archive: { label: '压缩包', exts: ['zip', 'rar', '7z'] },
+};
+const DEFAULT_ALLOW_TYPES = ['doc', 'sheet', 'image'];
+const ALLOWED_EXTS = new Set(Object.values(FILE_TYPES).flatMap((t) => t.exts));
+const EXT_MIME = {
+  pdf: 'application/pdf', doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  zip: 'application/zip',
+};
+
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
+
+function parseAllowTypes(input) {
+  const list = Array.isArray(input) ? input : String(input ?? '').split(',');
+  const keys = [];
+  for (const raw of list) {
+    const k = String(raw || '').trim();
+    if (FILE_TYPES[k] && !keys.includes(k)) keys.push(k);
+  }
+  return keys;
+}
+
+function parseDeadline(input) {
+  if (input === null || input === undefined || input === '') return null;
+  const d = new Date(input);
+  if (Number.isNaN(d.getTime())) fail(400, '截止时间格式不正确');
+  return d.toISOString();
+}
+
+function parseMaxMb(input) {
+  const n = Number(input);
+  if (!Number.isFinite(n) || n < 1 || n > 100) fail(400, '单个文件大小上限请填 1–100 之间的数字（MB）');
+  return Math.round(n);
+}
+
+function attachmentHeaders(ext, originalName) {
+  const ascii = `download.${ext || 'bin'}`;
+  const utf8 = encodeURIComponent(originalName || ascii).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  return {
+    'Content-Type': 'application/octet-stream',
+    'Content-Disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${utf8}`,
+  };
+}
+
+function safeFileInput(raw) {
+  return String(raw ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
 
 export function createApi({ store, config, limiters, version }) {
   // 用于「账号不存在」时也走一次 scrypt，避免靠响应时间猜账号是否存在
@@ -30,9 +93,70 @@ export function createApi({ store, config, limiters, version }) {
       college: c.college,
       grade: c.grade,
       term: c.term,
+      publicId: c.public_id,
       isDemo: !!c.is_demo,
       createdAt: c.created_at,
     };
+  }
+
+  function mapTask(t) {
+    return {
+      id: t.id,
+      title: t.title,
+      description: t.description,
+      deadline: t.deadline || null,
+      allowTypes: String(t.allow_types || '').split(',').filter(Boolean),
+      maxMb: t.max_mb,
+      status: t.status,
+      pinned: !!t.pinned,
+      createdAt: t.created_at,
+      closedAt: t.closed_at || null,
+    };
+  }
+
+  const uploadsRoot = path.resolve(config.uploadsDir);
+  const uploadPath = (classId, storedName, ext) => path.join(uploadsRoot, String(classId), `${storedName}.${ext}`);
+  async function removeUploads(classId, files) {
+    for (const f of files) {
+      try { await fs.promises.unlink(uploadPath(classId, f.stored_name ?? f.storedName, f.ext)); } catch { /* 已不在磁盘上就忽略 */ }
+    }
+  }
+  function sha256Buffer(buf) {
+    return crypto.createHash('sha256').update(buf).digest('hex');
+  }
+
+  /* ---------- 同学免登录身份：HMAC 签名的 cc_stu cookie ---------- */
+  function loadStudent(ctx) {
+    const token = parseCookies(ctx.req)[STUDENT_COOKIE];
+    if (!token) return null;
+    const payload = verifyValue(token, store.getAppSecret());
+    if (!payload || !payload.cid || !payload.rid || !payload.exp || payload.exp < Date.now()) return null;
+    const member = store.getRosterMember(payload.cid, payload.rid);
+    if (!member) return null;
+    return { classId: payload.cid, rosterId: payload.rid, name: member.name, studentNo: member.student_no || '' };
+  }
+  function setStudentCookie(ctx, { cid, rid, pid }) {
+    const maxAge = STUDENT_COOKIE_DAYS * 86400;
+    const token = signValue({ cid, rid, pid, exp: Date.now() + maxAge * 1000 }, store.getAppSecret());
+    ctx.cookies.push(serializeCookie(STUDENT_COOKIE, token, { maxAge, secure: ctx.secure }));
+  }
+  function requireStudent(ctx) {
+    const s = loadStudent(ctx);
+    if (!s) fail(401, '请先选择你的名字');
+    return s;
+  }
+  function taskIdParam(ctx) {
+    const id = Number(ctx.params.id);
+    if (!Number.isInteger(id) || id <= 0) fail(404, '任务不存在');
+    return id;
+  }
+  function adminTask(ctx, classId) {
+    const task = store.getCollectTask(classId, taskIdParam(ctx));
+    if (!task) fail(404, '任务不存在或已被删除');
+    return task;
+  }
+  function extAllowedForTask(task, ext) {
+    return String(task.allow_types || '').split(',').some((k) => FILE_TYPES[k]?.exts.includes(ext));
   }
 
   function extraCookies(ctx, token, maxAgeSec) {
@@ -194,6 +318,7 @@ export function createApi({ store, config, limiters, version }) {
 
     'GET /api/overview': async (ctx) => {
       const u = requireUser(ctx);
+      const collect = store.collectTaskStats(u.classId);
       return {
         ok: true,
         class: publicClass(store.getClass(u.classId)),
@@ -201,6 +326,7 @@ export function createApi({ store, config, limiters, version }) {
           rosterCount: store.rosterCount(u.classId),
           userCount: store.countUsers(u.classId),
           auditCount: store.auditCount(u.classId),
+          ...collect,
         },
         recentAudit: store.listAudit(u.classId, 6),
       };
@@ -238,6 +364,270 @@ export function createApi({ store, config, limiters, version }) {
       const u = requireUser(ctx);
       return { ok: true, entries: store.listAudit(u.classId, 100) };
     },
+
+    /* ================= 文档在线收集 · 管理员 ================= */
+
+    'GET /api/collect/tasks': async (ctx) => {
+      const u = requireUser(ctx);
+      const tasks = store.listCollectTasks(u.classId).map((t) => ({
+        ...mapTask(t),
+        total: Number(t.total),
+        submitted: Number(t.submitted),
+        fileCount: Number(t.file_count),
+      }));
+      return { ok: true, tasks, fileTypes: FILE_TYPES };
+    },
+
+    'POST /api/collect/tasks': async (ctx) => {
+      const u = requireUser(ctx);
+      const b = ctx.body;
+      const title = str(b.title, 80);
+      if (!title) fail(400, '请填写任务名称');
+      const description = str(b.description, 1000);
+      const deadline = parseDeadline(b.deadline);
+      let allowTypes = parseAllowTypes(b.allowTypes ?? DEFAULT_ALLOW_TYPES);
+      if (!allowTypes.length) fail(400, '至少选择一种允许的文件类型');
+      const maxMb = b.maxMb === undefined || b.maxMb === '' ? 20 : parseMaxMb(b.maxMb);
+      if (store.rosterCount(u.classId) === 0) fail(400, '班级名单还是空的，请先到「班级名单」导入同学名单');
+
+      const taskId = store.createCollectTask({
+        classId: u.classId, title, description, deadline,
+        allowTypes: allowTypes.join(','), maxMb, createdBy: u.id,
+      });
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'collect.task.create', `新建收集任务「${title}」`);
+      const task = store.getCollectTask(u.classId, taskId);
+      return { ok: true, task: { ...mapTask(task), total: store.rosterCount(u.classId), submitted: 0, fileCount: 0 } };
+    },
+
+    'GET /api/collect/tasks/:id': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = adminTask(ctx, u.classId);
+      const d = store.getCollectTaskDetail(u.classId, task.id);
+      return {
+        ok: true,
+        task: mapTask(task),
+        total: d.targets.length,
+        submittedCount: d.submitted.length,
+        fileCount: d.fileCount,
+        submitted: d.submitted,
+        unsubmitted: d.unsubmitted,
+        fileTypes: FILE_TYPES,
+      };
+    },
+
+    'PATCH /api/collect/tasks/:id': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = adminTask(ctx, u.classId);
+      const b = ctx.body;
+      const fields = {};
+      const changes = [];
+      if ('title' in b) {
+        const title = str(b.title, 80);
+        if (!title) fail(400, '任务名称不能为空');
+        fields.title = title; changes.push('名称');
+      }
+      if ('description' in b) {
+        fields.description = str(b.description, 1000); changes.push('说明');
+      }
+      if ('deadline' in b) {
+        fields.deadline = parseDeadline(b.deadline); changes.push('截止时间');
+      }
+      if ('allowTypes' in b) {
+        const keys = parseAllowTypes(b.allowTypes);
+        if (!keys.length) fail(400, '至少选择一种允许的文件类型');
+        fields.allow_types = keys.join(','); changes.push('文件类型');
+      }
+      if ('maxMb' in b) {
+        fields.max_mb = parseMaxMb(b.maxMb); changes.push('大小上限');
+      }
+      if ('pinned' in b) {
+        fields.pinned = b.pinned ? 1 : 0; changes.push(b.pinned ? '置顶' : '取消置顶');
+      }
+      if ('status' in b) {
+        const s = String(b.status || '');
+        if (s !== 'open' && s !== 'closed') fail(400, '状态只能是 open 或 closed');
+        fields.status = s;
+        fields.closed_at = s === 'closed' ? store.now() : null;
+        changes.push(s === 'closed' ? '关闭任务' : '重新开启任务');
+      }
+      if (!Object.keys(fields).length) fail(400, '没有要修改的内容');
+      store.updateCollectTask(u.classId, task.id, fields);
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'collect.task.update', `任务「${task.title}」：${changes.join('、')}`);
+      return { ok: true, task: mapTask(store.getCollectTask(u.classId, task.id)) };
+    },
+
+    'DELETE /api/collect/tasks/:id': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = adminTask(ctx, u.classId);
+      const files = store.deleteCollectTask(u.classId, task.id);
+      if (!files) fail(404, '任务不存在或已被删除');
+      await removeUploads(u.classId, files);
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'collect.task.delete', `删除收集任务「${task.title}」及其中 ${files.length} 个文件`);
+      return { ok: true, removedFiles: files.length };
+    },
+
+    'DELETE /api/collect/files/:id': async (ctx) => {
+      const u = requireUser(ctx);
+      const id = Number(ctx.params.id);
+      const file = store.getCollectFile(id);
+      if (!file || file.classId !== u.classId || !file.active) fail(404, '文件不存在或已被删除');
+      store.deactivateCollectFile(id);
+      await removeUploads(u.classId, [{ stored_name: file.storedName, ext: file.ext }]);
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'collect.file.delete', `删除文件「${file.originalName}」（任务 #${file.taskId}）`);
+      return { ok: true };
+    },
+
+    'GET /api/collect/files/:id/download': async (ctx) => {
+      const u = requireUser(ctx);
+      const id = Number(ctx.params.id);
+      const file = store.getCollectFile(id);
+      if (!file || file.classId !== u.classId || !file.active) fail(404, '文件不存在或已被删除');
+      let buf;
+      try { buf = await fs.promises.readFile(uploadPath(file.classId, file.storedName, file.ext)); } catch { fail(404, '文件已不在服务器上'); }
+      return { __raw: true, status: 200, headers: attachmentHeaders(file.ext, file.originalName), body: buf };
+    },
+
+    'GET /api/collect/tasks/:id/zip': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = adminTask(ctx, u.classId);
+      const rows = store.listCollectFilesForZip(task.id);
+      const entries = [];
+      const used = new Set();
+      for (const r of rows) {
+        let buf;
+        try { buf = await fs.promises.readFile(uploadPath(u.classId, r.storedName, r.ext)); } catch { continue; }
+        const folder = safeName(r.rosterName, '未知同学');
+        let entryPath = `${folder}/${safeName(r.originalName, '未命名')}`;
+        if (used.has(entryPath)) {
+          const dot = entryPath.lastIndexOf('.');
+          const base = dot > entryPath.lastIndexOf('/') ? entryPath.slice(0, dot) : entryPath;
+          const extPart = dot > entryPath.lastIndexOf('/') ? entryPath.slice(dot) : '';
+          for (let i = 2; ; i++) {
+            const cand = `${base} (${i})${extPart}`;
+            if (!used.has(cand)) { entryPath = cand; break; }
+          }
+        }
+        used.add(entryPath);
+        entries.push({ path: entryPath, data: buf });
+      }
+      if (!entries.length) fail(404, '这个任务还没有人提交文件');
+      const zip = buildZip(entries);
+      return {
+        __raw: true,
+        status: 200,
+        headers: attachmentHeaders('zip', `${safeName(task.title, '收集任务')}-提交汇总.zip`),
+        body: zip,
+      };
+    },
+
+    /* ================= 文档在线收集 · 同学端（免登录，选名字） ================= */
+
+    'GET /api/s/class/:publicId': async (ctx) => {
+      const cls = store.getClassByPublicId(ctx.params.publicId);
+      if (!cls) fail(404, '班级入口不存在，请向班长确认链接');
+      const roster = store.listRoster(cls.id).map((r) => ({ id: r.id, name: r.name, studentNo: r.studentNo || '' }));
+      return { ok: true, className: cls.name, school: cls.school || '', publicId: cls.public_id, roster };
+    },
+
+    'POST /api/s/enter': async (ctx) => {
+      const publicId = str(ctx.body.publicId, 32);
+      const rosterId = Number(ctx.body.rosterId);
+      const cls = store.getClassByPublicId(publicId);
+      if (!cls) fail(404, '班级入口不存在，请向班长确认链接');
+      if (!Number.isInteger(rosterId) || rosterId <= 0) fail(400, '请选择你的名字');
+      const member = store.getRosterMember(cls.id, rosterId);
+      if (!member) fail(400, '名单里没有这个名字，请刷新页面或联系班长');
+      setStudentCookie(ctx, { cid: cls.id, rid: member.id, pid: cls.public_id });
+      return {
+        ok: true,
+        class: { name: cls.name, publicId: cls.public_id },
+        student: { id: member.id, name: member.name, studentNo: member.student_no || '' },
+      };
+    },
+
+    'POST /api/s/leave': async (ctx) => {
+      ctx.cookies.push(serializeCookie(STUDENT_COOKIE, '', { maxAge: 0, secure: ctx.secure }));
+      return { ok: true };
+    },
+
+    'GET /api/s/me': async (ctx) => {
+      const s = requireStudent(ctx);
+      const cls = store.getClass(s.classId);
+      if (!cls) fail(401, '请重新选择你的名字');
+      const tasks = store.listCollectTasksForStudent(s.classId, s.rosterId).map((t) => ({
+        ...mapTask(t),
+        files: t.files,
+      }));
+      return {
+        ok: true,
+        class: { name: cls.name, publicId: cls.public_id },
+        student: { id: s.rosterId, name: s.name, studentNo: s.studentNo },
+        tasks,
+        fileTypes: FILE_TYPES,
+      };
+    },
+
+    'POST /api/s/tasks/:id/files': async (ctx) => {
+      const s = requireStudent(ctx);
+      const task = store.getCollectTask(s.classId, taskIdParam(ctx));
+      if (!task || !store.isTaskTarget(task.id, s.rosterId)) fail(404, '任务不存在或你不在这个任务的名单里');
+      if (task.status !== 'open') fail(409, '这个任务已关闭，不能再上传');
+
+      const originalName = safeFileInput(ctx.url.searchParams.get('filename'));
+      if (!originalName) fail(400, '缺少文件名');
+      const dot = originalName.lastIndexOf('.');
+      const ext = dot > 0 ? originalName.slice(dot + 1).toLowerCase() : '';
+      if (!ext || !ALLOWED_EXTS.has(ext)) fail(400, '不支持这种文件类型');
+      if (!extAllowedForTask(task, ext)) fail(400, `这个任务不允许上传 .${ext} 文件`);
+
+      const limit = Math.max(1, Number(task.max_mb)) * 1024 * 1024;
+      const buf = await readBinary(ctx.req, limit);
+      if (!buf.length) fail(400, '文件是空的');
+
+      const storedName = crypto.randomBytes(12).toString('hex');
+      const dir = path.join(uploadsRoot, String(s.classId));
+      await fs.promises.mkdir(dir, { recursive: true });
+      const dest = path.join(dir, `${storedName}.${ext}`);
+      await fs.promises.writeFile(dest, buf, { mode: 0o600 });
+
+      const id = store.addCollectFile({
+        taskId: task.id,
+        classId: s.classId,
+        rosterId: s.rosterId,
+        originalName,
+        storedName,
+        ext,
+        mime: EXT_MIME[ext] || 'application/octet-stream',
+        size: buf.length,
+        sha256: sha256Buffer(buf),
+      });
+      return {
+        ok: true,
+        file: { id, originalName, size: buf.length, createdAt: store.now() },
+      };
+    },
+
+    'DELETE /api/s/files/:id': async (ctx) => {
+      const s = requireStudent(ctx);
+      const id = Number(ctx.params.id);
+      const file = store.getCollectFile(id);
+      if (!file || file.classId !== s.classId || file.rosterId !== s.rosterId || !file.active) fail(404, '文件不存在或已被撤回');
+      const task = store.getCollectTask(s.classId, file.taskId);
+      if (!task || task.status !== 'open') fail(409, '任务已关闭，不能再撤回文件');
+      store.deactivateCollectFile(id);
+      await removeUploads(s.classId, [{ stored_name: file.storedName, ext: file.ext }]);
+      return { ok: true };
+    },
+
+    'GET /api/s/files/:id/download': async (ctx) => {
+      const s = requireStudent(ctx);
+      const id = Number(ctx.params.id);
+      const file = store.getCollectFile(id);
+      if (!file || file.classId !== s.classId || file.rosterId !== s.rosterId || !file.active) fail(404, '文件不存在或已被撤回');
+      let buf;
+      try { buf = await fs.promises.readFile(uploadPath(file.classId, file.storedName, file.ext)); } catch { fail(404, '文件已不在服务器上'); }
+      return { __raw: true, status: 200, headers: attachmentHeaders(file.ext, file.originalName), body: buf };
+    },
   };
 
   function clientIp(req) {
@@ -266,23 +656,62 @@ export function createApi({ store, config, limiters, version }) {
     if (site && site !== 'same-origin' && site !== 'none') fail(403, '已拒绝跨站请求');
   }
 
+  // 把 `METHOD /api/path/:param` 形式的键编译成可匹配的路由表
+  const routes = Object.entries(handlers).map(([key, fn]) => {
+    const sp = key.indexOf(' ');
+    return { method: key.slice(0, sp), segs: key.slice(sp + 1).split('/'), fn };
+  });
+
+  function matchRoute(method, pathname) {
+    const segs = pathname.split('/');
+    for (const r of routes) {
+      if (r.method !== method || r.segs.length !== segs.length) continue;
+      const params = {};
+      let ok = true;
+      for (let i = 0; i < segs.length; i++) {
+        const p = r.segs[i];
+        if (p.startsWith(':')) {
+          try { params[p.slice(1)] = decodeURIComponent(segs[i]); } catch { ok = false; break; }
+        } else if (p !== segs[i]) {
+          ok = false; break;
+        }
+      }
+      if (ok) return { fn: r.fn, params };
+    }
+    return null;
+  }
+
   async function handle(req, res, url) {
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
     const ctx = {
-      req, res, url, body: null, user: null, token: null, cookies: [],
+      req, res, url, body: null, user: null, token: null, cookies: [], params: {},
       ip: clientIp(req), secure: isSecure(req),
     };
     try {
-      const fn = handlers[`${req.method} ${pathname}`];
-      if (!fn) fail(404, '接口不存在');
+      const matched = matchRoute(req.method, pathname);
+      if (!matched) fail(404, '接口不存在');
+      ctx.params = matched.params;
       loadSession(ctx);
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         checkOrigin(req);
-        ctx.body = await readJson(req);
+        const ct = String(req.headers['content-type'] || '').toLowerCase();
+        // application/octet-stream 是文件上传的原始体，交给处理函数自己按上限读取
+        if (!ct.includes('application/octet-stream')) ctx.body = await readJson(req);
       }
-      const out = await fn(ctx);
+      const out = await matched.fn(ctx);
+      if (out && out.__raw) {
+        const headers = {
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+          ...(ctx.cookies.length ? { 'Set-Cookie': ctx.cookies } : {}),
+          ...(out.headers || {}),
+        };
+        res.writeHead(out.status || 200, headers);
+        res.end(req.method === 'HEAD' ? undefined : out.body);
+        return;
+      }
       const headers = ctx.cookies.length ? { 'Set-Cookie': ctx.cookies } : {};
-      sendJson(res, 200, out, headers);
+      sendJson(res, 200, out ?? { ok: true }, headers);
     } catch (err) {
       if (res.headersSent) { try { res.end(); } catch { /* ignore */ } return; }
       if (err instanceof HttpError) {

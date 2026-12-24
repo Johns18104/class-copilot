@@ -3,12 +3,15 @@ import { h, mount, toast } from './ui.js';
 import { viewSetup } from './views/setup.js';
 import { viewLogin } from './views/login.js';
 import { viewShell, normalizeTab } from './views/shell.js';
+import { viewStudent } from './views/student.js';
 
 const root = document.getElementById('app');
 const state = { status: null, me: null, classInfo: null };
 
-function currentTab() {
-  return location.hash.replace(/^#\/?/, '').split('/')[0] || 'overview';
+function currentRoute() {
+  const raw = location.hash.replace(/^#\/?/, '');
+  const segs = raw.split('/').filter(Boolean);
+  return { tab: segs[0] || 'overview', sub: segs[1] || '' };
 }
 
 function errorScreen(message) {
@@ -63,7 +66,15 @@ async function route() {
     return;
   }
 
-  const raw = currentTab();
+  const route = currentRoute();
+  const raw = route.tab;
+
+  // 同学入口（#/s/<班级公开编号>）：不用管理员登录
+  if (raw === 's') {
+    viewStudent(root, { publicId: route.sub });
+    return;
+  }
+
   if (raw === 'setup') {
     location.replace('#/overview');
     return;
@@ -96,6 +107,7 @@ async function route() {
     me: state.me,
     classInfo: state.classInfo,
     tab: normalizeTab(raw),
+    sub: route.sub,
     onLogout: async () => {
       try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* 忽略 */ }
       state.me = null;

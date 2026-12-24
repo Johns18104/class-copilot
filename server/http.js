@@ -28,6 +28,43 @@ export function readBody(req, limit = 1024 * 1024) {
   });
 }
 
+/** 读取二进制请求体（文件上传用，带大小上限） */
+export function readBinary(req, limit) {
+  return new Promise((resolve, reject) => {
+    const declared = Number(req.headers['content-length'] || 0);
+    if (declared && declared > limit) {
+      req.resume();
+      reject(new HttpError(413, `文件超过大小上限（${Math.floor(limit / 1048576)}MB）`));
+      return;
+    }
+    let size = 0;
+    let done = false;
+    const chunks = [];
+    req.on('data', (c) => {
+      if (done) return;
+      size += c.length;
+      if (size > limit) {
+        done = true;
+        chunks.length = 0;
+        req.destroy();
+        reject(new HttpError(413, `文件超过大小上限（${Math.floor(limit / 1048576)}MB）`));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (done) return;
+      done = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (done) return;
+      done = true;
+      reject(err);
+    });
+  });
+}
+
 export async function readJson(req) {
   const raw = await readBody(req);
   if (!raw) return {};

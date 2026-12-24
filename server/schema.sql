@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS classes (
   college    TEXT NOT NULL DEFAULT '',
   grade      TEXT NOT NULL DEFAULT '',
   term       TEXT NOT NULL DEFAULT '',
+  public_id  TEXT NOT NULL DEFAULT '',
   settings   TEXT NOT NULL DEFAULT '{}',
   is_demo    INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
@@ -62,3 +63,43 @@ CREATE TABLE IF NOT EXISTS roster (
   created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_roster ON roster(class_id, name, student_no);
+
+-- 文档在线收集：任务、应交所覆盖的同学、已上传文件
+CREATE TABLE IF NOT EXISTS collect_tasks (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id    INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  deadline    TEXT,
+  allow_types TEXT NOT NULL DEFAULT 'doc,sheet,image',
+  max_mb      INTEGER NOT NULL DEFAULT 20,
+  status      TEXT NOT NULL DEFAULT 'open',
+  pinned      INTEGER NOT NULL DEFAULT 0,
+  created_by  INTEGER,
+  created_at  TEXT NOT NULL,
+  closed_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_collect_tasks_class ON collect_tasks(class_id, status);
+
+CREATE TABLE IF NOT EXISTS collect_task_targets (
+  task_id   INTEGER NOT NULL REFERENCES collect_tasks(id) ON DELETE CASCADE,
+  roster_id INTEGER NOT NULL REFERENCES roster(id) ON DELETE CASCADE,
+  PRIMARY KEY (task_id, roster_id)
+);
+
+CREATE TABLE IF NOT EXISTS collect_files (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id       INTEGER NOT NULL REFERENCES collect_tasks(id) ON DELETE CASCADE,
+  class_id      INTEGER NOT NULL,
+  roster_id     INTEGER NOT NULL,
+  original_name TEXT NOT NULL,
+  stored_name   TEXT NOT NULL,
+  ext           TEXT NOT NULL,
+  mime          TEXT NOT NULL DEFAULT '',
+  size          INTEGER NOT NULL,
+  sha256        TEXT NOT NULL,
+  active        INTEGER NOT NULL DEFAULT 1,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_collect_files_task ON collect_files(task_id, active);
+CREATE INDEX IF NOT EXISTS idx_collect_files_roster ON collect_files(roster_id, active);

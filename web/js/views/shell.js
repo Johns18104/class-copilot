@@ -1,9 +1,10 @@
 import { api } from '../api.js';
 import { h, mount, toast, fmtTime } from '../ui.js';
+import { renderCollect } from './collect.js';
 
 const TABS = [
   { id: 'overview', label: '总览' },
-  { id: 'collect', label: '文档收集', soon: true },
+  { id: 'collect', label: '文档收集' },
   { id: 'board', label: '纸质看板', soon: true },
   { id: 'mail', label: '邮件通知', soon: true },
   { id: 'treehole', label: '匿名树洞', soon: true },
@@ -14,7 +15,6 @@ const TABS = [
 ];
 
 const SOON_DESC = {
-  collect: '同学免登录上传 PDF / Word / 图片，班长看谁没交、一键导出。',
   board: '班委在手机上点选「已交 / 未交」，多人实时协作。',
   mail: '邮件直达同学邮箱，逐人唯一链接确认信息。',
   treehole: '同学匿名提建议，自动通知班长，可选展示班级墙。',
@@ -26,13 +26,17 @@ const ACTION_LABELS = {
   'auth.login': '登录',
   'password.change': '修改密码',
   'roster.import': '导入名单',
+  'collect.task.create': '新建收集任务',
+  'collect.task.update': '修改收集任务',
+  'collect.task.delete': '删除收集任务',
+  'collect.file.delete': '删除提交文件',
 };
 
 export function normalizeTab(tab) {
   return TABS.some((t) => t.id === tab) ? tab : 'overview';
 }
 
-export function viewShell(root, { me, classInfo, tab, onLogout }) {
+export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
   const cls = classInfo || {};
   const current = TABS.find((t) => t.id === tab) || TABS[0];
   const classLine = [cls.school, cls.college, cls.grade, cls.name].filter(Boolean).join(' · ') || '班级';
@@ -75,6 +79,7 @@ export function viewShell(root, { me, classInfo, tab, onLogout }) {
   );
 
   if (current.soon) renderSoon(content, current);
+  else if (tab === 'collect') renderCollect(content, { cls, sub });
   else if (tab === 'roster') renderRoster(content);
   else if (tab === 'audit') renderAudit(content);
   else if (tab === 'settings') renderSettings(content, { me, cls });
@@ -93,7 +98,8 @@ async function renderOverview(el, { me, cls }) {
     const data = await api('/api/overview');
     const stats = h('div', { class: 'stats' },
       statCard(data.stats.rosterCount, '班级名单人数'),
-      statCard(data.stats.userCount, '管理员账号数'),
+      statCard(data.stats.openTasks || 0, '进行中的收集任务'),
+      statCard(data.stats.fileCount || 0, '已收到的文件'),
       statCard(data.stats.auditCount, '操作记录条数')
     );
 
@@ -116,8 +122,8 @@ async function renderOverview(el, { me, cls }) {
 
     const roadmap = h('div', { class: 'panel' },
       h('h2', { text: '接下来上线的模块' }),
-      h('p', { class: 'desc', text: '这一版先把底座打好：初始化向导、管理员账号体系、班级名单、操作日志。下面这些业务模块会按里程碑陆续接进来。' }),
-      h('div', { class: 'soon-box' }, '文档收集 · 纸质看板 · 邮件通知 · 匿名树洞 · 名单核查 · WorkBuddy 微信通知')
+      h('p', { class: 'desc', text: '底座和「文档收集」已经上线；其余业务模块会按里程碑陆续接进来。' }),
+      h('div', { class: 'soon-box' }, '纸质看板 · 邮件通知 · 匿名树洞 · 名单核查 · WorkBuddy 通知（微信 / 邮箱）')
     );
 
     mount(el, header, stats, roadmap, recent);

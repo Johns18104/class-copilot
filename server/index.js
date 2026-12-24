@@ -10,6 +10,8 @@ import { createApi } from './api.js';
 const db = openDb(config.dataDir);
 const store = createStore(db);
 store.purgeExpiredSessions();
+const backfilled = store.backfillClassPublicIds();
+if (backfilled) console.log(`已为 ${backfilled} 个班级补生成同学入口编号`);
 
 const limiters = {
   account: createLimiter({ windowMs: 15 * 60 * 1000, maxFails: 5, lockMs: 10 * 60 * 1000 }),

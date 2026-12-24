@@ -15,5 +15,10 @@ export function openDb(dataDir) {
   db.exec('PRAGMA busy_timeout = 3000;');
   const schema = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
   db.exec(schema);
+
+  // 老库升级：M1 建的表没有 public_id 列，这里补上（新库在 schema 里已含）
+  const hasPublicId = db.prepare("PRAGMA table_info(classes)").all().some((c) => c.name === 'public_id');
+  if (!hasPublicId) db.exec("ALTER TABLE classes ADD COLUMN public_id TEXT NOT NULL DEFAULT ''");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS uq_classes_public ON classes(public_id) WHERE public_id <> ''");
   return db;
 }

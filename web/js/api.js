@@ -28,3 +28,26 @@ export async function api(path, { method = 'GET', body } = {}) {
   }
   return data;
 }
+
+/** 上传单个文件：原始二进制 + 文件名放在 query 上，零 multipart 依赖 */
+export async function apiUpload(path, file) {
+  const sep = path.includes('?') ? '&' : '?';
+  const url = `${path}${sep}filename=${encodeURIComponent(file.name)}`;
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+  } catch {
+    throw new ApiError('网络连接失败，请检查网络后重试', 0);
+  }
+  let data = null;
+  try { data = await res.json(); } catch { /* ignore */ }
+  if (!res.ok) {
+    throw new ApiError((data && data.error) || `上传失败（${res.status}）`, res.status);
+  }
+  return data;
+}

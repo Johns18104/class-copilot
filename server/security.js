@@ -57,3 +57,33 @@ export function newSessionToken() {
 export function sha256Hex(s) {
   return crypto.createHash('sha256').update(String(s)).digest('hex');
 }
+
+/** 生成不易混淆的随机公开编号（去掉 0/O/1/l/I 等易混字符） */
+const ID_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz';
+export function newPublicId(len = 12) {
+  const bytes = crypto.randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) out += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
+  return out;
+}
+
+/** 对任意 JSON 负载做 HMAC 签名，返回 `payload.signature`（用于同学免登录身份 cookie） */
+export function signValue(payload, secret) {
+  const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+export function verifyValue(token, secret) {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 2) return null;
+    const expected = crypto.createHmac('sha256', secret).update(parts[0]).digest('base64url');
+    const a = Buffer.from(parts[1]);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    return JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
