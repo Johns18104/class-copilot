@@ -106,7 +106,8 @@ class-copilot/
 
 关于 AI 邮箱要知道的：每天 50 封发送配额、单封附件 ≤ 20MB、发件地址是随机串（收件人可能觉得陌生）。
 所以全班逐人发一轮（35 封）基本占满一天配额，模块支持「只给未确认的人补发」；普通通知可改用一封 BCC 群发。
-没有 WorkBuddy 的部署者，可自行接自定义 SMTP 作为降级通道（默认关闭）。详见 [docs/architecture.md](docs/architecture.md)。
+批量发送采用「**先发 1 封试水、确认无误再放行剩余**」：WorkBuddy 先发第一封给你看实际效果，你点头后才发其余。
+没有 WorkBuddy 的部署者，可自行接自定义 SMTP 作为降级通道（默认关闭，不配置就不出现）。详见 [docs/architecture.md](docs/architecture.md)。
 
 ## 许可
 
