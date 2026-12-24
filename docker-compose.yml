@@ -1,0 +1,13 @@
+services:
+  class-copilot:
+    build: .
+    container_name: class-copilot
+    ports:
+      - "3700:3700"
+    volumes:
+      - ./data:/data
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3700"
+      DATA_DIR: /data
+    restart: unless-stopped

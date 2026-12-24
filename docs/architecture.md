@@ -1,0 +1,57 @@
+# 架构说明
+
+Class Copilot 由三层组成，每一层都可以单独替换：
+
+```
+浏览器（web/ 原生 ES Modules，无构建）
+        │  fetch /api/*  （同源 cookie 会话）
+        ▼
+Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto）
+        │  Repository 方法（store.js）
+        ▼
+数据层：SQLite（DATA_DIR/class-copilot.db）  ← 后续可加 WorkBuddy 云托管适配器
+```
+
+## 后端
+
+| 文件 | 职责 |
+|---|---|
+| `server.js` | 入口别名，等价于 `server/index.js` |
+| `server/index.js` | HTTP 服务：静态文件、安全响应头、`/api/*` 分发 |
+| `server/api.js` | 路由处理：初始化、登录/登出、改密、总览、名单、日志；同源校验与统一错误格式 |
+| `server/store.js` | 数据访问层（Repository）。路由层不直接写 SQL，换数据库只替换这一层 |
+| `server/db.js` + `schema.sql` | 打开 SQLite、执行建表语句、按 `PRAGMA user_version` 预留升级位置 |
+| `server/security.js` | scrypt 密码哈希（自描述格式）、会话 token 生成、SHA-256 |
+| `server/ratelimit.js` | 内存滑动窗口限流（账号维度 + IP 维度） |
+| `server/roster.js` | 把粘贴的名单文本解析成结构化行（支持空格 / 逗号 / 制表符，自动识别表头） |
+| `server/config.js` | 读取环境变量，给出默认值 |
+
+### 数据模型（M1）
+
+- `classes` 班级空间：学校、学院、年级、班级、学期、`is_demo`
+- `users` 管理员账号：`username` 全局唯一，`password_hash` 为 scrypt 哈希，`role` 目前是 `owner` / `admin`
+- `sessions` 登录会话：只存 token 的 SHA-256，有过期时间，可整账号清空（改密踢下线）
+- `roster` 班级名单：`class_id + name + student_no` 唯一索引；导入时按学号优先、姓名兜底的规则去重并补全缺失字段
+- `audit_log` 操作日志：谁、什么时候、做了什么
+
+## 前端
+
+- `web/index.html` 只放一个空壳 `<div id="app">`，所有界面由 `web/js/main.js` 根据 hash 路由渲染。
+- `web/js/ui.js` 提供 `h()`（创建元素）、`mount()`、`toast()`；**全部用 `textContent`，不拼 innerHTML**，天然防 XSS。
+- `web/js/api.js` 是 `fetch` 封装：统一 `credentials: 'same-origin'`、JSON 编解码、错误消息透出。
+- 视图在 `web/js/views/`：`setup.js`（三步初始化向导）、`login.js`、`shell.js`（侧栏 + 各 tab）。
+- 样式 `web/styles.css` 用 CSS 变量同时适配亮色 / 暗色。
+
+## 权限模型
+
+| 角色 | 怎么用 | 说明 |
+|---|---|---|
+| 管理员（班长 / 班委） | 账号 + 密码登录 | 可多个；后续支持添加/停用与按人日志 |
+| 同学 | 免登录，打开班级分享链接选自己名字 | 业务模块（收集、看板、树洞）接入时实现 |
+
+## WorkBuddy 联动（M3 规划）
+
+- 页面只负责沉淀数据、生成「任务指纹」（任务 ID + 动作 + 未交人数）。
+- 点击按钮后通过 `workbuddy://task?prompt=...` 深链唤起本机 WorkBuddy，prompt 只带指纹，不带整份名单（规避深链长度上限）。
+- 本机 WorkBuddy 读取 skill，自行到云端/本地服务拉最新名单，出草稿；**真人确认后**才操作微信发送，并把回执写回。
+- 后续增加本地桥（127.0.0.1 常驻转发）实现「页面点确认 → 全自动执行 → 回执写回」。

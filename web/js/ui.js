@@ -1,0 +1,59 @@
+/**
+ * 极简 DOM 工具（零依赖、无构建）：
+ *   h('div', { class: 'card', onClick: fn }, 'hello', childNode)
+ * 文本一律走 textContent，天然防 XSS。
+ */
+export function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === 'class') el.className = value;
+    else if (key === 'text') el.textContent = String(value);
+    else if (key.startsWith('on') && typeof value === 'function') {
+      el.addEventListener(key.slice(2).toLowerCase(), value);
+    } else if (key === 'value') el.value = value;
+    else if (key === 'checked' || key === 'disabled' || key === 'hidden') el[key] = !!value;
+    else if (value === true) el.setAttribute(key, '');
+    else el.setAttribute(key, String(value));
+  }
+  appendChildren(el, children);
+  return el;
+}
+
+function appendChildren(el, children) {
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    el.appendChild(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+}
+
+export function clear(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+  return el;
+}
+
+export function mount(root, ...nodes) {
+  clear(root);
+  appendChildren(root, nodes);
+  return root;
+}
+
+let toastHost = null;
+
+export function toast(message, kind = 'ok') {
+  if (!toastHost || !toastHost.isConnected) {
+    toastHost = h('div', { class: 'toast-host' });
+    document.body.appendChild(toastHost);
+  }
+  const node = h('div', { class: kind === 'err' ? 'toast toast-err' : 'toast', text: message });
+  toastHost.appendChild(node);
+  setTimeout(() => node.remove(), 3200);
+}
+
+export function fmtTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}

@@ -1,0 +1,109 @@
+import { api } from './api.js';
+import { h, mount, toast } from './ui.js';
+import { viewSetup } from './views/setup.js';
+import { viewLogin } from './views/login.js';
+import { viewShell, normalizeTab } from './views/shell.js';
+
+const root = document.getElementById('app');
+const state = { status: null, me: null, classInfo: null };
+
+function currentTab() {
+  return location.hash.replace(/^#\/?/, '').split('/')[0] || 'overview';
+}
+
+function errorScreen(message) {
+  mount(root,
+    h('div', { class: 'auth-wrap' },
+      h('div', { class: 'card' },
+        h('div', { class: 'eyebrow', text: 'Class Copilot' }),
+        h('h1', { text: '连不上服务' }),
+        h('p', { class: 'sub', text: message || '请确认服务已启动后刷新页面。' }),
+        h('button', { class: 'btn btn-primary', type: 'button', onClick: () => location.reload() }, '重新加载')
+      )
+    )
+  );
+}
+
+function afterAuth() {
+  if (location.hash === '#/overview') route();
+  else location.hash = '#/overview';
+}
+
+function showSetup() {
+  viewSetup(root, {
+    onSuccess: (res) => {
+      state.me = res.user;
+      state.classInfo = res.class;
+      state.status = { initialised: true };
+      afterAuth();
+    },
+  });
+}
+
+function showLogin() {
+  viewLogin(root, {
+    onSuccess: (res) => {
+      state.me = res.user;
+      state.classInfo = res.class;
+      toast(`欢迎回来，${res.user.displayName}`);
+      afterAuth();
+    },
+  });
+}
+
+async function route() {
+  try {
+    if (!state.status) state.status = await api('/api/setup/status');
+  } catch (e) {
+    errorScreen(e.message);
+    return;
+  }
+  if (!state.status.initialised) {
+    showSetup();
+    return;
+  }
+
+  const raw = currentTab();
+  if (raw === 'setup') {
+    location.replace('#/overview');
+    return;
+  }
+  if (raw === 'login') {
+    if (state.me) {
+      location.replace('#/overview');
+      return;
+    }
+    showLogin();
+    return;
+  }
+
+  if (!state.me) {
+    try {
+      const meRes = await api('/api/auth/me');
+      state.me = meRes.user;
+      state.classInfo = meRes.class;
+    } catch (e) {
+      if (e.status === 401) {
+        showLogin();
+        return;
+      }
+      errorScreen(e.message);
+      return;
+    }
+  }
+
+  viewShell(root, {
+    me: state.me,
+    classInfo: state.classInfo,
+    tab: normalizeTab(raw),
+    onLogout: async () => {
+      try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* 忽略 */ }
+      state.me = null;
+      state.classInfo = null;
+      location.hash = '#/login';
+    },
+  });
+}
+
+window.addEventListener('hashchange', () => route());
+route();
