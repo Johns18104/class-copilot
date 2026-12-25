@@ -6,10 +6,10 @@ Windows 没有统一的微信命令行接口，走**截图 + 鼠标键盘 UI 自
 
 - 确认微信电脑版已登录并处于可操作状态（任务栏/托盘可见，未锁屏）。
 - 截图目录：`%TEMP%\class-copilot-notify\`，先建好。
-- **截图统一用技能自带的 `scripts\win-shot.ps1`**（在 `job.skillDir` 下）。它用系统自带的 WinForms / UI 自动化把画面裁剪到微信窗口、缩到宽 1100 px 存成 JPEG，加 `-Activate` 时顺带把微信切到前台：
+- **截图统一用技能自带的 `scripts\win-shot.ps1`**（在 `job.skillDir` 下）。它用系统自带的 WinForms / UI 自动化把画面裁剪到微信窗口、缩到宽 1100 px 存成 PNG，加 `-Activate` 时顺带把微信切到前台：
 
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File "<skillDir>\scripts\win-shot.ps1" -Out "$env:TEMP\class-copilot-notify\01-group.jpg" -Activate
+  powershell -NoProfile -ExecutionPolicy Bypass -File "<skillDir>\scripts\win-shot.ps1" -Out "$env:TEMP\class-copilot-notify\01-group.png" -Activate
   ```
 
   - 成功输出 `OK <路径> <宽>x<高>`；找不到微信主窗口输出 `WINDOW_NOT_FOUND`（先确认微信已启动；实在不行再加 `-Full` 退回全屏截图，但更费 token）。

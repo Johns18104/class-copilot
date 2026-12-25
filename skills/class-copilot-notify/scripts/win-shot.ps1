@@ -1,14 +1,14 @@
 param(
   [Parameter(Mandatory = $true)][string]$Out,
   [int]$MaxWidth = 1100,
-  [int]$Quality = 72,
   [switch]$Full,
   [switch]$Activate
 )
 
 # Class Copilot - WeChat window capture helper (Windows)
 # Pure .NET (WinForms + UI Automation): no P/Invoke, no C# compilation, to keep security software from flagging it.
-# Captures only the WeChat window region, downsamples so that width <= MaxWidth, saves JPEG.
+# Captures only the WeChat window region, downsamples so that width <= MaxWidth, saves PNG.
+# Keep saving through ImageFormat::Png; custom codec/encoder parameter objects trip Defender AMSI here.
 # Output: "OK <path> <width>x<height>" or "WINDOW_NOT_FOUND".
 
 $ErrorActionPreference = 'Stop'
@@ -80,10 +80,7 @@ if ($dir -and -not (Test-Path -LiteralPath $dir)) {
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
 }
 
-$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-$ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
-$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]$Quality)
-$final.Save($Out, $codec, $ep)
+$final.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
 $final.Dispose()
 
 Write-Output ("OK {0} {1}x{2}" -f $Out, $outW, $outH)
