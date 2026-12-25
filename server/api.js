@@ -7,6 +7,8 @@ import { parseRosterText } from './roster.js';
 import { buildZip, safeName } from './zip.js';
 import { defaultMessage, emailSubject, testEmailSubject, testEmailMessage, mailFooter, studentLink, mapNotifyJob, platformInfo } from './notify.js';
 import { MATERIAL_COLORS, MATERIAL_TYPES, materialDefaultKey, materialRemindText } from './material.js';
+import { createMailer } from './mailer.js';
+import { createMailRoutes } from './mail-routes.js';
 
 const COOKIE_NAME = 'cc_session';
 const STUDENT_COOKIE = 'cc_stu';
@@ -288,7 +290,11 @@ export function createApi({ store, config, limiters, version }) {
     return ctx.user;
   }
 
+  const mailer = createMailer({ store, config });
+  const mailRoutes = createMailRoutes({ store, config, mailer, requireUser, appBase });
+
   const handlers = {
+    ...mailRoutes,
     'GET /api/health': async () => ({ ok: true, version }),
 
     'GET /api/setup/status': async () => ({ ok: true, initialised: store.classCount() > 0 }),
@@ -704,6 +710,7 @@ export function createApi({ store, config, limiters, version }) {
       if (!job) fail(404, '通知任务不存在');
       if (job.status !== 'queued') fail(409, '这条通知已经开始执行或已结束，不能取消');
       store.updateNotifyJob(id, { status: 'cancelled', executed_at: store.now() });
+      store.cancelMailSendByJob(id);
       store.audit(u.classId, { id: u.id, name: u.displayName }, 'notify.cancel', `取消通知 #${id}`);
       return { ok: true, job: mapNotifyJob(store.getNotifyJob(u.classId, id)) };
     },
@@ -767,6 +774,7 @@ export function createApi({ store, config, limiters, version }) {
       const detail = str(b.detail, 500);
       const receipt = { status, detail, sent, failed, reportedAt: store.now() };
       store.updateNotifyJob(job.id, { status, receipt: JSON.stringify(receipt), executed_at: receipt.reportedAt });
+      if (String(job.kind || '').startsWith('mail_')) store.applyMailJobReceipt(job, { status, sent, failed, detail });
       store.audit(job.class_id, { name: 'WorkBuddy（本机助手）' }, 'notify.receipt', `通知 #${job.id} 回执：${status}${detail ? `（${detail.slice(0, 160)}）` : ''}`);
       return { ok: true, job: mapNotifyJob(store.getNotifyJob(job.class_id, job.id)) };
     },

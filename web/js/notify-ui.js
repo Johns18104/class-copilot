@@ -24,9 +24,17 @@ export function openJobCreated(body, close, job, autoOpen) {
 
   let desc;
   if (job.channel === 'email') {
-    desc = job.kind === 'test'
-      ? `已交给本机 WorkBuddy：用 WorkBuddy AI 邮箱（Agent Mail）把测试邮件发到「${job.groupName}」，主题「${job.subject}」。执行完成后下方会显示回执。`
-      : `已交给本机 WorkBuddy：用 WorkBuddy AI 邮箱（Agent Mail）给 ${names}（共 ${job.targets.length} 人）发送提醒邮件，主题「${job.subject}」，收件人放在 BCC 密送里，同学之间互相看不到邮箱。执行完成后回执会在「通知记录」里显示。`;
+    if (job.kind === 'mail_notice') {
+      desc = `已交给本机 WorkBuddy：用 WorkBuddy AI 邮箱（Agent Mail）逐人发送通知邮件，共 ${job.targets.length} 封（每位同学单独一封，互相看不到），主题「${job.subject}」。执行完成后回执会同步到下方发送进度里。`;
+    } else if (job.kind === 'mail_confirm') {
+      desc = `已交给本机 WorkBuddy：用 WorkBuddy AI 邮箱（Agent Mail）逐人发送信息确认邮件，共 ${job.targets.length} 封（每人一封，正文里是本人专属核对链接，互不可见），主题「${job.subject}」。执行完成后回执会同步到下方发送进度里。`;
+    } else if (job.kind === 'mail_confirm_remind') {
+      desc = `已交给本机 WorkBuddy：用 WorkBuddy AI 邮箱（Agent Mail）逐人发送确认提醒邮件，共 ${job.targets.length} 封（每人一封，沿用本人原来的专属链接），主题「${job.subject}」。执行完成后回执会同步到下方发送进度里。`;
+    } else if (job.kind === 'test') {
+      desc = `已交给本机 WorkBuddy：用 WorkBuddy AI 邮箱（Agent Mail）把测试邮件发到「${job.groupName}」，主题「${job.subject}」。执行完成后下方会显示回执。`;
+    } else {
+      desc = `已交给本机 WorkBuddy：用 WorkBuddy AI 邮箱（Agent Mail）给 ${names}（共 ${job.targets.length} 人）发送提醒邮件，主题「${job.subject}」，收件人放在 BCC 密送里，同学之间互相看不到邮箱。执行完成后回执会在「通知记录」里显示。`;
+    }
   } else {
     desc = `已交给本机 WorkBuddy：打开微信群「${job.groupName}」，真实 @ ${names}，发送正文。执行完成后回执会自动显示在下方「通知记录」里。`;
   }

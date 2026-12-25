@@ -12,6 +12,8 @@ const store = createStore(db);
 store.purgeExpiredSessions();
 const backfilled = store.backfillClassPublicIds();
 if (backfilled) console.log(`已为 ${backfilled} 个班级补生成同学入口编号`);
+const stalledMailSends = store.recoverStalledMailSends();
+if (stalledMailSends) console.log(`已把 ${stalledMailSends} 个因服务重启中断的 SMTP 发送批次标记为中断，可在发送记录里补发`);
 
 const limiters = {
   account: createLimiter({ windowMs: 15 * 60 * 1000, maxFails: 5, lockMs: 10 * 60 * 1000 }),

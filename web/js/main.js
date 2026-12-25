@@ -5,6 +5,7 @@ import { viewLogin } from './views/login.js';
 import { viewShell, normalizeTab } from './views/shell.js';
 import { viewStudent } from './views/student.js';
 import { viewMaterialBoard } from './views/material-board.js';
+import { viewFeedback } from './views/feedback.js';
 
 const root = document.getElementById('app');
 const state = { status: null, me: null, classInfo: null };
@@ -79,6 +80,12 @@ async function route() {
   // 纸质材料收发统计 · 班委入口（#/m/<班级公开编号>）：不用管理员登录
   if (raw === 'm') {
     viewMaterialBoard(root, { publicId: route.sub });
+    return;
+  }
+
+  // 信息确认 · 同学反馈页（#/fb/<专属令牌>）：不用管理员登录，令牌即凭据
+  if (raw === 'fb') {
+    viewFeedback(root, { token: route.sub });
     return;
   }
 

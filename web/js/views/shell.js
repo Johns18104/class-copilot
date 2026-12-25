@@ -3,12 +3,13 @@ import { h, mount, toast, fmtTime, openModal } from '../ui.js';
 import { openJobCreated } from '../notify-ui.js';
 import { renderCollect } from './collect.js';
 import { renderMaterial } from './material.js';
+import { renderMail } from './mail.js';
 
 const TABS = [
   { id: 'overview', label: '总览' },
   { id: 'collect', label: '文档收集' },
   { id: 'material', label: '纸质材料收发统计' },
-  { id: 'mail', label: '邮件通知', soon: true },
+  { id: 'mail', label: '邮件通知' },
   { id: 'treehole', label: '匿名树洞', soon: true },
   { id: 'namecheck', label: '名单核查', soon: true },
   { id: 'roster', label: '班级名单' },
@@ -17,7 +18,6 @@ const TABS = [
 ];
 
 const SOON_DESC = {
-  mail: '邮件直达同学邮箱，逐人唯一链接确认信息。',
   treehole: '同学匿名提建议，自动通知班长，可选展示班级墙。',
   namecheck: '截图、文本或 Excel 识别人名，对照名单看谁没交。',
 };
@@ -48,6 +48,17 @@ const ACTION_LABELS = {
   'material.status.delete': '删除任务状态',
   'material.roster.update': '调整任务名单',
   'material.roster.restore': '任务名单恢复全班',
+  'mail.account.add': '新增发件账号',
+  'mail.account.update': '修改发件账号',
+  'mail.account.delete': '删除发件账号',
+  'mail.account.test': '检测发信通道',
+  'mail.notice.send': '发送邮件通知',
+  'mail.confirm.create': '创建信息确认',
+  'mail.confirm.delete': '删除信息确认',
+  'mail.confirm.remind': '提醒未确认的同学',
+  'mail.send.cancel': '取消邮件发送',
+  'mail.send.resend': '补发未收到的邮件',
+  'mail.feedback': '同学提交信息确认',
 };
 
 export function normalizeTab(tab) {
@@ -99,6 +110,7 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
   if (current.soon) renderSoon(content, current);
   else if (tab === 'collect') renderCollect(content, { cls, sub });
   else if (tab === 'material') renderMaterial(content, { cls, sub });
+  else if (tab === 'mail') renderMail(content, { cls });
   else if (tab === 'roster') renderRoster(content);
   else if (tab === 'audit') renderAudit(content);
   else if (tab === 'settings') renderSettings(content, { me, cls });
@@ -141,8 +153,8 @@ async function renderOverview(el, { me, cls }) {
 
     const roadmap = h('div', { class: 'panel' },
       h('h2', { text: '接下来上线的模块' }),
-      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计已经上线；其余业务模块会按里程碑陆续接进来。' }),
-      h('div', { class: 'soon-box' }, '邮件通知 · 匿名树洞 · 名单核查 · 本地桥（可选）')
+      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计、邮件通知已经上线；其余业务模块会按里程碑陆续接进来。' }),
+      h('div', { class: 'soon-box' }, '匿名树洞 · 名单核查 · 本地桥（可选）')
     );
 
     mount(el, header, stats, roadmap, recent);
@@ -353,7 +365,7 @@ function renderSettings(el, { me, cls }) {
       ),
       h('div', { class: 'action-row' }, saveNotify, testMailBtn),
       testMailStatus,
-      h('div', { class: 'hint', text: '「发送测试邮件」会用本机 WorkBuddy 的 AI 邮箱（WorkBuddy AI 邮箱 / Agent Mail）发到上面的通知邮箱；点击后会生成一条测试通知任务并弹出确认弹窗，按弹窗提示让本机 WorkBuddy 执行即可。提醒未交同学时，在「一键提醒未交」弹窗里把发送渠道切成「邮箱」就会逐人发到名单里的同学邮箱（BCC 密送，一封邮件）。' })
+      h('div', { class: 'hint', text: '「发送测试邮件」会用本机 WorkBuddy 的 AI 邮箱（WorkBuddy AI 邮箱 / Agent Mail）发到上面的通知邮箱；点击后会生成一条测试通知任务并弹出确认弹窗，按弹窗提示让本机 WorkBuddy 执行即可。提醒未交同学时，在「一键提醒未交」弹窗里把发送渠道切成「邮箱」就会逐人发到名单里的同学邮箱（BCC 密送，一封邮件）。需要直连 SMTP 发件账号（发通知、信息确认等）请到「邮件通知 → 发信设置」配置；不配置时这些邮件也会走 WorkBuddy AI 邮箱逐人发送。' })
     ),
     h('div', { class: 'panel' },
       h('h2', { text: '班级信息' }),

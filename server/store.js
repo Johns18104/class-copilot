@@ -576,6 +576,233 @@ export function createStore(db) {
       return { task, statuses, students, defaultStatusId };
     },
 
+    /* ---------------- 邮件通知（M4.2）：SMTP 发件账号 ---------------- */
+    listMailAccounts(classId) {
+      return db.prepare(
+        `SELECT id, class_id AS classId, label, host, port, secure, username, password, from_name AS fromName, enabled, sort_no AS sortNo, created_at AS createdAt
+         FROM mail_accounts WHERE class_id = ? ORDER BY sort_no, id`
+      ).all(classId).map((a) => ({ ...a, secure: !!a.secure, enabled: !!a.enabled }));
+    },
+    getMailAccount(classId, id) {
+      const a = db.prepare(
+        `SELECT id, class_id AS classId, label, host, port, secure, username, password, from_name AS fromName, enabled, sort_no AS sortNo, created_at AS createdAt
+         FROM mail_accounts WHERE class_id = ? AND id = ?`
+      ).get(classId, id);
+      return a ? { ...a, secure: !!a.secure, enabled: !!a.enabled } : null;
+    },
+    addMailAccount({ classId, label = '', host, port = 465, secure = true, username, password, fromName = '', enabled = true }) {
+      const r = db.prepare(
+        `INSERT INTO mail_accounts (class_id, label, host, port, secure, username, password, from_name, enabled, sort_no, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?, (SELECT COALESCE(MAX(sort_no), 0) + 1 FROM mail_accounts WHERE class_id = ?), ?)`
+      ).run(classId, label, host, port, secure ? 1 : 0, username, password, fromName, enabled ? 1 : 0, classId, now());
+      return Number(r.lastInsertRowid);
+    },
+    updateMailAccount(classId, id, fields) {
+      const map = { label: 'label', host: 'host', port: 'port', secure: 'secure', username: 'username', password: 'password', fromName: 'from_name', enabled: 'enabled' };
+      const keys = Object.keys(fields).filter((k) => map[k]);
+      if (!keys.length) return 0;
+      const sets = keys.map((k) => `${map[k]} = ?`).join(', ');
+      const vals = keys.map((k) => (k === 'secure' || k === 'enabled' ? (fields[k] ? 1 : 0) : fields[k]));
+      return Number(db.prepare(`UPDATE mail_accounts SET ${sets} WHERE class_id = ? AND id = ?`).run(...vals, classId, id).changes);
+    },
+    deleteMailAccount(classId, id) {
+      return Number(db.prepare('DELETE FROM mail_accounts WHERE class_id = ? AND id = ?').run(classId, id).changes);
+    },
+
+    /* ---------------- 邮件通知：发送批次与逐人结果 ---------------- */
+    createMailSend({ classId, kind = 'notice', channel = 'smtp', subject = '', body = '', campaignId = null, jobId = null, baseUrl = '', items = [], createdBy = null, createdByName = '' }) {
+      const t = now();
+      return store.tx(() => {
+        const skipped = items.filter((i) => i.status === 'skipped').length;
+        const r = db.prepare(
+          `INSERT INTO mail_sends (class_id, kind, channel, subject, body, campaign_id, job_id, base_url, total, skipped, status, created_by, created_by_name, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?, 'queued', ?,?,?)`
+        ).run(classId, kind, channel, subject, String(body || '').slice(0, 5000), campaignId, jobId, baseUrl, items.length, skipped, createdBy, createdByName, t);
+        const sendId = Number(r.lastInsertRowid);
+        const ins = db.prepare('INSERT INTO mail_send_items (send_id, roster_id, name, email, status, error, updated_at) VALUES (?,?,?,?,?,?,?)');
+        for (const it of items) {
+          ins.run(sendId, it.rosterId ?? null, it.name || '', it.email || '', it.status || 'pending', it.error || '', t);
+        }
+        return sendId;
+      });
+    },
+    getMailSend(classId, id) {
+      return db.prepare('SELECT * FROM mail_sends WHERE class_id = ? AND id = ?').get(classId, id) || null;
+    },
+    getMailSendById(id) {
+      return db.prepare('SELECT * FROM mail_sends WHERE id = ?').get(id) || null;
+    },
+    getMailSendByJob(jobId) {
+      return db.prepare('SELECT * FROM mail_sends WHERE job_id = ?').get(jobId) || null;
+    },
+    listMailSends(classId, limit = 30) {
+      return db.prepare('SELECT * FROM mail_sends WHERE class_id = ? ORDER BY id DESC LIMIT ?').all(classId, Number(limit));
+    },
+    listMailSendItems(sendId) {
+      return db.prepare(
+        'SELECT id, send_id AS sendId, roster_id AS rosterId, name, email, status, via, resp, error, updated_at AS updatedAt FROM mail_send_items WHERE send_id = ? ORDER BY id'
+      ).all(sendId);
+    },
+    updateMailSend(id, fields) {
+      const map = { status: 'status', error: 'error', sent: 'sent', failed: 'failed', skipped: 'skipped', finishedAt: 'finished_at', jobId: 'job_id', campaignId: 'campaign_id' };
+      const keys = Object.keys(fields).filter((k) => map[k]);
+      if (!keys.length) return 0;
+      const sets = keys.map((k) => `${map[k]} = ?`).join(', ');
+      return Number(db.prepare(`UPDATE mail_sends SET ${sets} WHERE id = ?`).run(...keys.map((k) => fields[k]), id).changes);
+    },
+    updateMailSendItem(id, { status, via, resp, error }) {
+      const sets = ['status = ?', 'updated_at = ?'];
+      const vals = [status, now()];
+      if (via !== undefined) { sets.push('via = ?'); vals.push(String(via).slice(0, 120)); }
+      if (resp !== undefined) { sets.push('resp = ?'); vals.push(String(resp).slice(0, 200)); }
+      if (error !== undefined) { sets.push('error = ?'); vals.push(String(error).slice(0, 300)); }
+      db.prepare(`UPDATE mail_send_items SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
+    },
+    recountMailSend(sendId) {
+      const rows = db.prepare('SELECT status, COUNT(*) AS c FROM mail_send_items WHERE send_id = ? GROUP BY status').all(sendId);
+      const c = { pending: 0, ok: 0, failed: 0, skipped: 0 };
+      for (const r of rows) c[r.status] = Number(r.c);
+      db.prepare('UPDATE mail_sends SET sent = ?, failed = ?, skipped = ? WHERE id = ?').run(c.ok, c.failed, c.skipped, sendId);
+      return c;
+    },
+    /** 防重复发送：同一班级、同主题、10 分钟内已成功（或被跳过）的邮箱集合 */
+    recentMailSentEmails(classId, subject, sinceIso) {
+      return new Set(db.prepare(
+        `SELECT DISTINCT lower(i.email) AS email FROM mail_send_items i JOIN mail_sends s ON s.id = i.send_id
+         WHERE s.class_id = ? AND s.kind IN ('notice','remind') AND s.subject = ? AND i.status IN ('ok','skipped') AND s.created_at >= ?`
+      ).all(classId, subject, sinceIso).map((r) => r.email));
+    },
+    /** 服务重启时，直连 SMTP 的批次会中断：把残留的 queued/running 标为失败，避免永远停在「发送中」 */
+    recoverStalledMailSends() {
+      const rows = db.prepare("SELECT id FROM mail_sends WHERE channel = 'smtp' AND status IN ('queued','running')").all();
+      const t = now();
+      for (const r of rows) {
+        db.prepare("UPDATE mail_send_items SET status = 'failed', error = ?, updated_at = ? WHERE send_id = ? AND status = 'pending'").run('服务重启导致发送中断', t, r.id);
+        store.recountMailSend(r.id);
+        const c = db.prepare('SELECT sent FROM mail_sends WHERE id = ?').get(r.id);
+        db.prepare('UPDATE mail_sends SET status = ?, error = ?, finished_at = ? WHERE id = ?').run(c.sent > 0 ? 'partial' : 'failed', '服务重启导致发送中断', t, r.id);
+      }
+      return rows.length;
+    },
+    /** WorkBuddy AI 邮箱通道写回回执后，把逐人结果同步进 mail_sends / mail_send_items */
+    applyMailJobReceipt(job, { status, sent = [], failed = [], detail = '' }) {
+      const send = store.getMailSendByJob(job.id);
+      if (!send) return null;
+      const items = store.listMailSendItems(send.id);
+      const sentSet = new Set(sent);
+      const failedMap = new Map(failed.map((f) => [f.name, f.reason || '发送失败']));
+      const t = now();
+      const upd = db.prepare('UPDATE mail_send_items SET status = ?, via = ?, resp = ?, error = ?, updated_at = ? WHERE id = ?');
+      for (const it of items) {
+        if (it.status !== 'pending') continue;
+        let st;
+        if (failedMap.has(it.name)) st = 'failed';
+        else if (sentSet.has(it.name)) st = 'ok';
+        else st = status === 'sent' ? 'ok' : 'failed';
+        const err = st === 'ok' ? '' : (failedMap.get(it.name) || detail || '未收到发送成功回执');
+        upd.run(st, st === 'ok' ? 'workbuddy' : '', st === 'ok' ? String(detail || '').slice(0, 120) : '', err, t, it.id);
+      }
+      store.recountMailSend(send.id);
+      const sendStatus = status === 'sent' ? 'done' : status === 'partial' ? 'partial' : 'failed';
+      db.prepare('UPDATE mail_sends SET status = ?, error = ?, finished_at = ? WHERE id = ?').run(sendStatus, sendStatus === 'done' ? '' : String(detail || '').slice(0, 300), t, send.id);
+      return send.id;
+    },
+    cancelMailSendByJob(jobId) {
+      const send = store.getMailSendByJob(jobId);
+      if (!send) return 0;
+      const t = now();
+      db.prepare("UPDATE mail_send_items SET status = 'failed', error = '通知已取消', updated_at = ? WHERE send_id = ? AND status = 'pending'").run(t, send.id);
+      store.recountMailSend(send.id);
+      db.prepare("UPDATE mail_sends SET status = 'cancelled', error = '已取消', finished_at = ? WHERE id = ?").run(t, send.id);
+      return 1;
+    },
+
+    /* ---------------- 信息确认：任务 / 收件人 / 反馈 ---------------- */
+    createConfirmCampaign({ classId, title, intro = '', deadline = '', headers = [], fields = null, createdBy = null, createdByName = '', recipients = [] }) {
+      const t = now();
+      return store.tx(() => {
+        const r = db.prepare(
+          'INSERT INTO confirm_campaigns (class_id, title, intro, deadline, headers, fields, created_by, created_by_name, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
+        ).run(classId, title, intro, deadline, JSON.stringify(headers), JSON.stringify(fields ?? null), createdBy, createdByName, t);
+        const campaignId = Number(r.lastInsertRowid);
+        const ins = db.prepare(
+          'INSERT INTO confirm_recipients (campaign_id, roster_id, name, student_no, email, orig_row, token, created_at) VALUES (?,?,?,?,?,?,?,?)'
+        );
+        const recipientIds = [];
+        for (const rc of recipients) {
+          const rr = ins.run(campaignId, rc.rosterId ?? null, rc.name || '', rc.studentNo || '', rc.email || '', JSON.stringify(rc.origRow || []), rc.token, t);
+          recipientIds.push(Number(rr.lastInsertRowid));
+        }
+        return { campaignId, recipientIds };
+      });
+    },
+    updateConfirmRecipientsSendId(campaignId, sendId) {
+      db.prepare('UPDATE confirm_recipients SET send_id = ? WHERE campaign_id = ?').run(sendId, campaignId);
+    },
+    listConfirmCampaigns(classId) {
+      const rows = db.prepare(
+        'SELECT id, title, intro, deadline, created_at AS createdAt, created_by_name AS createdByName FROM confirm_campaigns WHERE class_id = ? ORDER BY id DESC'
+      ).all(classId);
+      return rows.map((c) => {
+        const stat = db.prepare(
+          `SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN r.choice = 'ok' THEN 1 ELSE 0 END), 0) AS ok,
+                  COALESCE(SUM(CASE WHEN r.choice = 'change' THEN 1 ELSE 0 END), 0) AS chg
+           FROM confirm_recipients c LEFT JOIN confirm_responses r ON r.recipient_id = c.id WHERE c.campaign_id = ?`
+        ).get(c.id);
+        return { ...c, total: Number(stat.total || 0), ok: Number(stat.ok || 0), change: Number(stat.chg || 0) };
+      });
+    },
+    getConfirmCampaign(classId, id) {
+      const sql = 'SELECT id, class_id AS classId, title, intro, deadline, headers, fields, created_at AS createdAt, created_by_name AS createdByName FROM confirm_campaigns WHERE ';
+      const c = classId == null
+        ? db.prepare(sql + 'id = ?').get(id)
+        : db.prepare(sql + 'class_id = ? AND id = ?').get(classId, id);
+      if (!c) return null;
+      let headers = [];
+      let fields = null;
+      try { headers = JSON.parse(c.headers || '[]'); } catch { headers = []; }
+      try { fields = JSON.parse(c.fields || 'null'); } catch { fields = null; }
+      return { ...c, headers, fields };
+    },
+    getConfirmRecipientByToken(token) {
+      const r = db.prepare(
+        'SELECT id, campaign_id AS campaignId, send_id AS sendId, roster_id AS rosterId, name, student_no AS studentNo, email, orig_row AS origRow, token, created_at AS createdAt FROM confirm_recipients WHERE token = ?'
+      ).get(String(token || ''));
+      if (!r) return null;
+      let origRow = [];
+      try { origRow = JSON.parse(r.origRow || '[]'); } catch { origRow = []; }
+      return { ...r, origRow };
+    },
+    saveConfirmResponse(recipientId, { choice, comment = '', row = [] }) {
+      db.prepare(
+        `INSERT INTO confirm_responses (recipient_id, choice, comment, row, updated_at) VALUES (?,?,?,?,?)
+         ON CONFLICT(recipient_id) DO UPDATE SET choice = excluded.choice, comment = excluded.comment, row = excluded.row, updated_at = excluded.updated_at`
+      ).run(recipientId, choice, String(comment || '').slice(0, 500), JSON.stringify(row), now());
+    },
+    listConfirmRecipients(campaignId) {
+      return db.prepare(
+        `SELECT c.id AS recipientId, c.roster_id AS rosterId, c.name, c.student_no AS studentNo, c.email, c.orig_row, c.token,
+                r.choice AS resChoice, r.comment AS resComment, r.row AS resRow, r.updated_at AS resUpdatedAt
+         FROM confirm_recipients c LEFT JOIN confirm_responses r ON r.recipient_id = c.id
+         WHERE c.campaign_id = ? ORDER BY c.id`
+      ).all(campaignId).map((r) => {
+        let origRow = [];
+        let resRow = null;
+        try { origRow = JSON.parse(r.orig_row || '[]'); } catch { origRow = []; }
+        if (r.resChoice) {
+          try { resRow = JSON.parse(r.resRow || '[]'); } catch { resRow = []; }
+        }
+        return {
+          recipientId: r.recipientId, rosterId: r.rosterId, name: r.name, studentNo: r.studentNo || '', email: r.email || '', origRow, token: r.token,
+          response: r.resChoice ? { choice: r.resChoice, comment: r.resComment || '', row: resRow || [], updatedAt: r.resUpdatedAt } : null,
+        };
+      });
+    },
+    deleteConfirmCampaign(classId, id) {
+      return Number(db.prepare('DELETE FROM confirm_campaigns WHERE class_id = ? AND id = ?').run(classId, id).changes);
+    },
+
     /* ---------------- 审计日志 ---------------- */
     audit(classId, actor, action, detail = '') {
       db.prepare(

@@ -25,6 +25,10 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | `server/ratelimit.js` | 内存滑动窗口限流（账号维度 + IP 维度） |
 | `server/roster.js` | 把粘贴的名单文本解析成结构化行（支持空格 / 逗号 / 制表符，自动识别表头） |
 | `server/material.js` | 纸质材料收发统计：三种任务类型的默认状态 / 默认键、颜色表、一键提醒分组文案生成 |
+| `server/smtp.js` | 零依赖 SMTP 客户端：隐式 SSL/TLS（如 465）与 STARTTLS（如 587）、AUTH PLAIN/LOGIN、MIME 邮件构造（RFC 2047 编码的显示名与主题、base64 正文）、`RCPT` 拒收识别、`verify()` 通道检测 |
+| `server/mail.js` | 邮件通知领域逻辑：粘贴表格解析（Tab / 逗号 / 全角逗号 / 两空格以上，首行表头、第一列姓名）、字段防呆规则（`text / phone / idcard / digits / number / email / select`）与 `sanitizeFields` / `validateRow`、普通通知与信息确认 / 提醒邮件模板、落款 |
+| `server/mailer.js` | SMTP 发信队列：全局串行批次、多账号轮发（第 i 封主账号 `accounts[i % n]`，失败切其余账号重试）、长连接复用、账号失效判定、逐人结果写回；`verify()` 检测发件账号 |
+| `server/mail-routes.js` | 邮件通知路由：元数据、发件账号 CRUD / 检测、发通知、信息确认解析 / 创建 / 列表 / 详情 / 汇总 / CSV / 提醒 / 删除、发送记录 / 明细 / 补发 / 取消、同学反馈页 `GET/POST /api/fb/:token` |
 | `server/config.js` | 读取环境变量，给出默认值 |
 
 ### 数据模型（M1）
@@ -139,96 +143,16 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 - 班委端链接形如 `#/m/<publicId>`，页面每 8 秒轮询同步当前看板与任务列表（置顶 / 新增 / 关闭后自动重排；当前任务被关闭或删除时自动回落到列表第一个任务）；操作人存在浏览器 `localStorage`（`cc_mb_operator_v1`），随点选记录写入 `material_marks.operator`，只做展示追溯，不是身份认证；班委端点选不写审计日志（避免刷屏），管理端的任务 / 状态 / 名单变更写审计。**免登录防误操作、不防冒名**（和同学入口同一安全定位）。
 - 一键提醒只生成文案：提示词含「按状态分组、真实 @ 对应分组同学」，正文不含姓名；实际发送仍由本机 WorkBuddy 在微信群执行（发送前用户确认）。
 
-## 前端
+## 邮件通知（M4.2）
 
-- `web/index.html` 只放一个空壳 `<div id="app">`，所有界面由 `web/js/main.js` 根据 hash 路由渲染。
-- `web/js/ui.js` 提供 `h()`（创建元素）、`mount()`、`toast()`；**全部用 `textContent`，不拼 innerHTML**，天然防 XSS。
-- `web/js/api.js` 是 `fetch` 封装：统一 `credentials: 'same-origin'`、JSON 编解码、错误消息透出。
-- 视图在 `web/js/views/`：`setup.js`（三步初始化向导）、`login.js`、`shell.js`（侧栏 + 各 tab）。
-- 样式 `web/styles.css` 用 CSS 变量同时适配亮色 / 暗色。
+### 数据模型（M4.2 · 邮件通知）
 
-## 通知通道：统一交给本机 WorkBuddy 执行
+- `mail_accounts` SMTP 发件账号：`class_id`、`label`（备注名）、`host`、`port`、`secure`（1 = SSL/TLS 直连 / 0 = STARTTLS）、`username`（发件邮箱）、`password`（授权码，仅本机存库、接口永不回传）、`from_name`（显示名）、`enabled`（是否参与轮发）、`sort_no`（轮发顺序）
+- `mail_sends` 发送批次：`kind`（`notice` 普通通知 / `confirm` 信息确认 / `confirm_remind` 提醒未提交）、`channel`（`smtp` / `workbuddy`）、`subject`、`body`（正文留痕 ≤ 5000 字）、`campaign_id`、`job_id`（WorkBuddy AI 邮箱回落时对应的 `notify_jobs.id`）、`total / sent / failed / skipped`、`status`（`queued / running / done / partial / failed / cancelled`）、`error`、`created_by_name`、`created_at / finished_at`
+- `mail_send_items` 逐人结果：`send_id`、`roster_id`、`name`、`email`、`status`（`pending / sent / failed / skipped`）、`via`（`smtp` 或 `workbuddy`，加上账号备注名）、`resp`（SMTP 响应或回执说明）、`error`（失败原因 / 防重复跳过说明）、`updated_at`
+- `confirm_campaigns` 信息确认事项：`class_id`、`title`、`intro`、`deadline`（自由文本）、`headers`（JSON 表头）、`fields`（JSON 字段防呆规则，第 1 列与「学号」列强制为 null）、`creator_*`、`created_at`
+- `confirm_recipients` 确认收件人：`campaign_id`、`roster_id`、`name`、`student_no`、`email`、`orig_row`（JSON 原始一行，按列序）、`token`（随机唯一，反馈链接凭据）、`send_id`（提醒 / 补发归属批次）、`created_at`
+- `confirm_responses` 同学反馈：`PK(recipient_id)`、`campaign_id`、`result`（`ok` 已确认 / `change` 需修改）、`row`（JSON 提交值）、`changed`（JSON 改动列下标数组）、`comment`、`updated_at`（重复提交覆盖）
+- 批次 / 逐人记录的状态：`queued → running → done / partial / failed / cancelled`；防重复跳过的条目计 `skipped`，不计 `failed`；服务启动时 `recoverStalledMailSends()` 把中断在 `running` 的批次恢复为 `failed`（原因：服务重启中断），避免永远转圈
 
-应用本身不保存任何第三方发信 / 发消息的账号密码。所有「对外发出去」的动作都走同一个模式：
-**应用只写待发队列（outbox）+ 生成任务指纹 → 本机 WorkBuddy 领取任务 → 调对应通道执行 → 回执写回应用**。
-每次真正发送前，页面弹确认框，**用户点确认即视为真人决定**。
-
-| 通道 | 执行方 | 说明 |
-|---|---|---|
-| 微信群 / 私聊 | 本机 WorkBuddy（wechat-send skill） | 真实 @、发文件、截图回执 |
-| 邮件 | 本机 WorkBuddy（mail-send skill，走 WorkBuddy AI 邮箱 / Agent Mail 连接器） | 见下方约束 |
-
-### 邮件为什么走 WorkBuddy AI 邮箱
-
-WorkBuddy AI 邮箱（Agent Mail，地址形如 `xxxx@agent.qq.com`）是绑定在用户的 WorkBuddy 账号上的连接器，
-只有本机 WorkBuddy 能调用，自部署的后端服务拿不到它的凭据 —— 所以和微信一样，由 WorkBuddy 执行、应用记回执。
-好处：仓库里不需要 SMTP 密码 / 授权码，部署者不用注册发件邮箱，换个用户直接用他自己的 AI 邮箱。
-
-**AI 邮箱的硬约束（写代码时必须遵守）：**
-
-- 发送配额：每分钟 10 次、每小时 200 次、**每天 50 封**；单封附件 ≤ 20MB，最多 50 个附件。
-- 每封发送默认要用户确认一次；同一批任务用户明确授权后，WorkBuddy 才可对后续邮件跳过确认。
-- 发件人是随机串地址（如 `yfjs0680@agent.qq.com`），收件人可能觉得陌生或判垃圾邮件；邮件正文要写明「由 XX 班班级工作台通过 WorkBuddy 邮箱发出」，重要事情仍应同时发微信群。
-
-**因此邮件模块（M3.5 已实现）的设计：**
-
-- 未交提醒：**一封邮件、BCC 密送**全部目标同学，只占 1 封配额，同学之间互相看不到邮箱。不逐人拆封（全班逐人发一轮会吃掉 30+ 封 ≈ 一天配额），带个人称呼/个人确认链接的增量补发留给 M4「邮件通知」模块。
-- 设置页「发送测试邮件」：生成 `kind=test` 的任务发到设置里的通知邮箱，用来验证本机 WorkBuddy 的 AI 邮箱是否可用；设置页显示最近一次测试邮件状态。
-- 正文末尾统一追加服务端下发的 `footer` 落款（学校 / 学院 / 年级 / 班级），满足「写明由 XX 班班级工作台通过 WorkBuddy 邮箱发出」。
-- 邮箱任务同样走 `notify_jobs` outbox：`channel=email`、`kind=remind|test`、`subject`、`targets` 带 `email`；回执写回同一接口，详情页「通知记录」与设置页都能看到结果。
-- 发送决定仍由真人在页面确认；Agent Mail 工具若强制要求一次确认卡片，执行器按工具提示让用户点一次，不绕过、不换通道。
-- 自定义 SMTP 降级通道、匿名树洞 / 待办的「通知班长」规划在 M4，不在本阶段；当前不保存任何第三方发信凭据。
-
-**总原则：任何情况下，发送决定由真人做出；AI 不自行发起批量发送。**
-
-### 邮箱通道链路（M3.5）
-
-1. `GET /api/collect/tasks/:id/remind` 返回未交同学的 `email`；弹窗里可切「发送渠道：微信群 / 邮箱（N 人有邮箱）」，缺邮箱的同学置灰不可选。`POST /api/collect/tasks/:id/notify` 校验 `channel=email` 时每个目标都有邮箱，否则 400 并列出缺邮箱姓名；通过后写入 `notify_jobs`（`channel=email`、`kind=remind`，`subject = 【未交提醒】「任务名」— 班级名`）。
-2. 设置页 `POST /api/class/test-mail` 生成 `kind=test` 任务（`group_name` 即收件邮箱，`subject = 【测试】班级名 班级工作台通知邮箱`）。
-3. 深链 prompt 与其他任务相同（`platformInfo` 对 email 固定给 `references/mail.md`）。执行器 `GET /api/notify/job/:token` 拿到 `kind`、`subject`、`message`、`footer`、`targets[].email`。
-4. 按 `references/mail.md`：`GetMe` 确认 AI 邮箱与配额（50 封/天）→ 调 Agent Mail 发信工具发**唯一一封**（remind：To=自己、BCC=全部同学；test：To=通知邮箱）→ `POST receipt` 写回。邮箱任务不做截图、不需要键鼠，正常 3~4 次工具调用完成。
-5. 缺邮箱、连接器未授权、配额不足、确认被拒等硬停条件一律写 `failed` 回执，不换通道、不拆多封。
-
-## 权限模型
-
-| 角色 | 怎么用 | 说明 |
-|---|---|---|
-| 管理员（班长 / 班委） | 账号 + 密码登录 | 可多个；后续支持添加/停用与按人日志 |
-| 同学 | 打开班级入口链接，选自己的名字 | 免登录；通过签名 cookie 记住选择，见「文档在线收集」 |
-
-## WorkBuddy 联动（M3 + M3.5 · 微信与邮箱通道已实现）
-
-### 数据模型：`notify_jobs`
-
-- `class_id` / `task_id`：属于哪个班、哪个收集任务；`channel`：`wechat` | `email`；`kind`：`remind`（未交提醒）| `test`（测试邮件）；`subject`：邮件主题（微信任务为空）
-- `status`：`queued`（待执行）→ `sent` / `partial` / `failed`（回执写回）；`queued` 可被管理员 `cancelled`
-- `token`：44 位随机串，本机 WorkBuddy 拉取任务和写回回执的唯一凭据；`base_url`：生成本条任务时管理员访问的地址
-- `group_name`、`message`、`targets`（`[{rosterId, name, studentNo, email}]`）：页面确认弹窗里最终确定的发送内容；邮箱任务 `group_name` 对 `test` 是收件邮箱、对 `remind` 为空
-- `created_by_name`、`created_at`、`confirmed_at`、`executed_at`、`receipt`（回执 JSON：`status/detail/sent/failed/reportedAt`）、`attempts`
-
-### 链路
-
-1. 任务详情页「一键提醒未交（N）」→ 确认弹窗（群名可改、正文可改、可取消勾选个别人）→ 点「确认并唤醒 WorkBuddy」。**这次点击即真人发送决定**，之后不再逐次询问。
-2. `POST /api/collect/tasks/:id/notify` 建 `notify_jobs` 记录并返回 `prompt` 和 `deepLink = workbuddy://task?prompt=<urlencoded>`。prompt 只有 7 行：确认声明 + 技能文档与本机参考文档的绝对路径 + 令牌 + 服务地址 + 拉取/回执两个 URL，远小于深链长度上限，**名单和正文不进深链**。服务端就在执行器本机，按 `process.platform` 直接把对应平台的参考文档（Windows / macOS）写进指令，执行器不用自己找目录、也不会读错平台。
-3. 页面把 `location.href` 设为深链唤起本机 WorkBuddy；弹窗同时提供「打开 WorkBuddy」按钮（href 兜底）和「复制指令」。
-4. 本机 WorkBuddy 读 `skills/class-copilot-notify/SKILL.md` 和 `referencePath` → `GET /api/notify/job/:token` 拿到群名、正文、目标和 `skillDir` / `referencePath` / `platform`（同时 `attempts + 1`，写审计 `notify.claim`）。
-5. 按技能规则操作微信电脑版（Windows 参考 / macOS 参考），成功后 `POST /api/notify/job/:token/receipt` 写回 `sent/partial/failed` 和未成功名单（写审计 `notify.receipt`）。执行器提速约束：不联网、不读无关文档；截图只用技能自带的 `scripts/win-shot.ps1` / `scripts/mac-shot.sh` 裁剪到微信窗口并缩到宽 ≤ 1100 px（控制图片 token），全流程只在 3~4 个检查点截图。
-6. 详情页「通知记录」每 4 秒轮询一次，有 `queued` 任务时自动刷新；每条可取消（`POST /api/notify/jobs/:id/cancel`）、可重新打开 WorkBuddy、可复制指令。
-
-已知限制：WorkBuddy 已经开着时，`workbuddy://task` 深链可能只把现有窗口提到前台，不新建会话也不执行（客户端行为，服务端无法控制）。页面弹窗已写明兜底：点「复制指令」，切到 WorkBuddy 任意对话粘贴发送即可；「通知记录」里也保留每条任务的「复制指令」按钮。
-
-实操补丁（v0.3.3）：
-- 浏览器「要打开 WorkBuddy 吗」确认框会抢焦点，导致弹窗里点「复制指令」时 Clipboard API 报未聚焦：复制失败时页面把指令全文放进弹窗内文本框并自动全选，提示按 Ctrl/⌘+C，同时在 `copyText` 前先 `window.focus()`；外链确认框刚关闭后的 400ms 内忽略 Esc，避免关确认框时把应用弹窗一起关掉。
-- `scripts/win-shot.ps1` 不再在微信最小化/托盘时悄悄退回整屏：检测到窗口矩形无效（多为 -32000 坐标）先尝试 UI 自动化恢复窗口（仅 `-Activate`），仍无效输出 `WINDOW_HIDDEN` 且不写图片；整屏截图输出 `OK_FULL` 与裁剪图 `OK` 区分开，防止把整屏图当微信窗口图核对。
-
-### 安全与幂等
-
-- 令牌接口不需要管理员会话，但只暴露单条通知自身的字段；不返回班级名单、管理员信息。
-- 回执只能写一次（已写回再 POST 409）；`cancelled` 的令牌拉取返回 410、写回 409 —— 防止取消后误发、重复发、覆盖结果。
-- 技能硬规则：微信——群名逐字一致、每个目标必须能唯一确认、同名歧义即停；找不到群/找不到人写 `failed`/`partial` 回执，不新建群、不改发私聊、不改正文、不发给名单外的人。邮箱——只发一封（remind 全部 BCC，test 只发通知邮箱）、收件人只能来自 `targets`、主题/正文/落款逐字照用、不暴露同学邮箱、不换通道。
-- 后续「本地桥」（127.0.0.1 常驻转发）规划：免去浏览器外链确认、支持长内容与更长回执，本阶段先不实现。
-
-### 执行方式：默认当前桌面，虚拟桌面只作可选
-
-- 官方默认路径：Windows 上由参考文档规定用 PowerShell 键鼠 + `scripts/win-shot.ps1` 在**当前桌面**操作微信；要求只有「WorkBuddy + 微信电脑版已登录 + 屏幕未锁 + 执行期间不动键鼠」，新用户不需要额外开启 WorkBuddy 控制桌面或逐台授权。
-- 可选路径（不在默认支持范围）：用户在 WorkBuddy 开启「控制桌面」并完成授权后，可按 `skills/class-copilot-notify/references/wechat-windows.md` 末尾「可选：改用 WorkBuddy 虚拟桌面」自行把操作手段换成 WorkBuddy 桌面控制（computer-use）；技能是仓库里的普通 markdown，执行器每次从磁盘读取，改文档即可生效，服务端不为这条路径改代码或加分叉。两条路径的业务硬规则（群名逐字一致、唯一候选、不改正文、回执写回）完全相同。
+### 两条发送通道与自动切换

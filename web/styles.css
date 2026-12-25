@@ -654,3 +654,124 @@ progress.mb-progress-bar::-moz-progress-bar { background: var(--ok); border-radi
 @media (min-width: 560px) {
   .mb-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+/* ---------------- 邮件通知（M4.2）+ 信息确认反馈页 ---------------- */
+:root {
+  --mail-ok-bg: #e8f7ee;
+  --mail-ok-fg: #146c3c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --mail-ok-bg: #123322;
+    --mail-ok-fg: #7fe0a6;
+  }
+}
+.badge-danger { color: var(--danger); border-color: currentColor; background: transparent; }
+.notice-ok { background: var(--mail-ok-bg); border-color: transparent; color: var(--text); }
+
+.mail-tabs { margin-bottom: 2px; }
+.mail-pane { display: flex; flex-direction: column; gap: 16px; }
+
+/* 发通知：收件人勾选 */
+.mail-rcpt-bar { margin-bottom: 8px; flex-wrap: wrap; gap: 8px; }
+.rcpt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); max-height: 300px; overflow-y: auto; }
+.rcpt-chip { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer; user-select: none; }
+.rcpt-chip:hover { border-color: var(--brand); color: var(--brand); }
+.rcpt-chip.is-on { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+.rcpt-chip.is-nomail { border-style: dashed; opacity: .6; cursor: not-allowed; color: var(--text-3); }
+.rcpt-chip.is-nomail:hover { border-color: var(--line); color: var(--text-3); }
+.rcpt-sub { font-size: 11px; opacity: .85; }
+
+/* 发通知 / 信息确认：发送进度卡片 */
+.mail-result-box { margin-top: 14px; }
+.mail-send-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel-2); }
+.mail-send-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mail-send-subject { font-weight: 650; margin-top: 6px; word-break: break-word; }
+.mail-send-nums { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; margin-top: 4px; color: var(--text-2); }
+.mail-progress-text { font-size: 13px; margin-top: 6px; color: var(--text-2); }
+.mail-progress-text.is-warn { color: var(--warn); }
+.mail-progress-text.is-ok { color: var(--ok); }
+.mail-send-actions { margin-top: 10px; }
+.mail-items { margin-top: 10px; max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.mail-items table { font-size: 12.5px; }
+.mail-items th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.mail-item-note { color: var(--text-2); word-break: break-word; }
+
+/* 信息确认：解析预览 + 字段防呆 */
+.mail-parse-summary { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 8px; }
+.mail-preview-table { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; max-height: 220px; overflow: auto; }
+.mail-preview-table td, .mail-preview-table th { white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.mail-sub-title { font-size: 14px; margin: 18px 0 4px; }
+.mail-fields { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.mail-col-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.mail-col-row.is-fixed { background: var(--panel-2); }
+.mail-col-name { min-width: 110px; max-width: 220px; font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-col-opt-wrap { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 220px; }
+.mail-col-row .mail-col-opt { flex: 1; min-width: 0; padding: 7px 10px; font-size: 13px; }
+select.mail-select { padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; outline: none; }
+select.mail-select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-weak); }
+
+/* 汇总与记录 */
+.mail-rec-box { margin-top: 6px; }
+.mail-cmp { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+.mail-cmp .job-row { border: 0; border-radius: 0; }
+.mail-detail { border-top: 1px dashed var(--line); padding: 12px 14px 14px; background: var(--panel-2); }
+.mail-detail-inner { display: flex; flex-direction: column; gap: 10px; }
+.mail-cmp-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mail-detail-table { font-size: 12.5px; }
+.mail-detail-table td, .mail-detail-table th { white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.mail-changed { background: var(--mc-orange-bg) !important; color: var(--mc-orange-fg) !important; font-weight: 600; }
+.mail-comment-cell { white-space: normal; min-width: 100px; max-width: 220px; word-break: break-word; }
+.mail-body-preview { font-size: 12.5px; color: var(--text-2); white-space: pre-wrap; word-break: break-word; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); max-height: 220px; overflow-y: auto; }
+.mail-remind-result { margin-bottom: 14px; }
+.mail-watch-title { font-size: 13px; font-weight: 600; color: var(--text-2); margin-bottom: 6px; }
+
+/* 发信设置：SMTP 发件账号 */
+.mail-acc-list { display: flex; flex-direction: column; gap: 8px; }
+.mail-acc { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel); }
+.mail-acc-main { min-width: 0; flex: 1; }
+.mail-acc-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mail-acc-label { font-weight: 650; font-size: 14px; }
+.mail-acc-user { font-size: 12.5px; color: var(--text-2); word-break: break-all; }
+.mail-acc-meta { font-size: 12.5px; color: var(--text-3); margin-top: 4px; }
+.mail-acc-result { font-size: 12.5px; margin-top: 6px; word-break: break-word; }
+.mail-acc-result.is-ok { color: var(--ok); }
+.mail-acc-result.is-err { color: var(--danger); }
+
+/* 信息确认 · 同学反馈页（免登录） */
+.fb-card { max-width: 660px; }
+.fb-card h1 { word-break: break-word; }
+.fb-intro { white-space: pre-wrap; }
+.fb-deadline { display: inline-block; font-size: 13px; font-weight: 600; color: var(--danger); background: var(--danger-weak); border-radius: 8px; padding: 6px 10px; margin-bottom: 14px; }
+.fb-greet { font-size: 15px; font-weight: 600; margin: 4px 0 6px; }
+.fb-tip { font-size: 13.5px; color: var(--text-2); margin-bottom: 14px; }
+.fb-form { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+.fb-field { margin-bottom: 12px; }
+.fb-form .fb-field { margin-bottom: 0; }
+.fb-label { display: block; font-size: 13px; color: var(--text-2); margin-bottom: 5px; }
+.fb-label-fixed { color: var(--text-3); }
+.fb-input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 14px; outline: none; }
+.fb-input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-weak); }
+.fb-input-fixed { background: var(--panel-2); color: var(--text-2); border-style: dashed; cursor: not-allowed; }
+.fb-input-fixed:focus { border-color: var(--line); box-shadow: none; }
+input.fb-input { padding: 10px 12px; }
+select.fb-input { padding: 10px 12px; width: 100%; }
+.fb-comment { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 14px; outline: none; resize: vertical; min-height: 76px; }
+.fb-comment:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-weak); }
+.fb-err { font-size: 12.5px; color: var(--danger); margin-top: 5px; }
+.fb-submit { margin-top: 14px; }
+.fb-done { border-radius: 12px; padding: 16px 16px 14px; margin: 8px 0 12px; border: 1px solid var(--line); }
+.fb-done-ok { background: var(--mail-ok-bg); border-color: transparent; }
+.fb-done-change { background: var(--mc-orange-bg); border-color: transparent; }
+.fb-done-title { font-size: 16px; font-weight: 700; color: var(--text); }
+.fb-done-sub { font-size: 13px; color: var(--text-2); margin-top: 6px; }
+.fb-done-comment { font-size: 13px; color: var(--text); margin-top: 8px; white-space: pre-wrap; word-break: break-word; }
+.fb-done-time { font-size: 12px; color: var(--text-3); margin-top: 8px; }
+.fb-actions { margin-top: 4px; }
+.fb-foot { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-3); }
+
+@media (max-width: 720px) {
+  .mail-col-row { align-items: flex-start; }
+  .mail-col-name { min-width: 0; width: 100%; max-width: none; white-space: normal; }
+  .mail-acc .job-actions { width: 100%; }
+}

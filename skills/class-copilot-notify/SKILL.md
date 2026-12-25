@@ -21,7 +21,7 @@ description: 执行 Class Copilot 班级工作台发出的通知任务：微信�
 
 1. **拉取任务**（不要打印完整令牌到截图里）
    - `GET <服务地址>/api/notify/job/<token>`
-   - 返回 `job`：`status`、`channel`（`wechat` / `email`）、`kind`（`remind` 未交提醒 / `test` 测试邮件）、`subject`（邮件主题）、`groupName`、`message`、`footer`、`targets: [{rosterId,name,studentNo,email}]`、`className`、`school`、`taskTitle`、`studentLink`、`skillDir`、`skillPath`、`referencePath`、`platform`。
+   - 返回 `job`：`status`、`channel`（`wechat` / `email`）、`kind`（`remind` 未交提醒 / `test` 测试邮件 / `mail_notice` 普通通知 / `mail_confirm` 信息确认 / `mail_confirm_remind` 确认提醒）、`subject`（邮件主题）、`groupName`、`message`、`footer`、`targets: [{rosterId,name,studentNo,email,body?}]`、`className`、`school`、`taskTitle`、`studentLink`、`skillDir`、`skillPath`、`referencePath`、`platform`。
    - 若请求返回 404 / 410，或 `job.status !== 'queued'`、`job.alreadyHandled === true`：**不要发送**，结束并告诉用户「这条通知已处理过或已取消」。
 2. **读参考文档（只读这一份）**
    - 直接读 `job.referencePath`（微信按本机平台给出 Windows / macOS 各一份；邮箱是 `references/mail.md`）。
@@ -33,12 +33,14 @@ description: 执行 Class Copilot 班级工作台发出的通知任务：微信�
 
 > 细节、工具调用和参数以 `references/mail.md` 为准，这里只列不可违反的底线。
 
-- **只发一封邮件**：`kind=remind` 用一封邮件、收件人全部放在 **BCC 密送**；`kind=test` 只发给 `targets[0].email` 一个人。不拆成多封、不加收件人、不加抄送。
-- **收件人只能来自 `job.targets`**：每人必须有合法邮箱，否则不发送，写回 `failed`。绝不把同学邮箱放进 To / Cc 让彼此看见。
-- **内容逐字照用**：主题 = `job.subject` 原文；正文 = `job.message` 原文，空一行后追加 `job.footer` 原文。不改一个字，不加称呼、不添附件、不加入未在任务里的信息。
-- **用本机 WorkBuddy 的 AI 邮箱（Agent Mail 连接器）发**：不换别的发件方式、不登录第三方邮箱、不写 SMTP。若连接器不可用或未授权 → `failed`（detail 写明原因）。
-- **确认**：页面确认已表达发送决定；若发信工具本身仍弹出确认卡片，按工具提示点一次确认即可，不要回聊天里再问一遍。用户拒绝或工具报权限/配额错误 → `failed` 并写明，不绕过、不重试换通道。
-- **写回回执**：同上文回执格式；`sent` 填已发到的同学姓名，`failed` 逐人写原因。detail 说明用了 WorkBuddy AI 邮箱、BCC 群发人数（或测试邮件收件人）。
+- **先看 `job.kind` 决定发法**：
+  - `mail_notice` / `mail_confirm` / `mail_confirm_remind`（「邮件通知」页发出的点对点邮件）→ **逐人单独一封**：`targets` 里每位同学各发一封，To 只放该同学本人，**不放 Cc / Bcc**；主题 = `job.subject` 原文，正文 = `(target.body || job.message)` 原文，空一行后追加 `job.footer` 原文；一人一封，不合并、不群发。个别同学邮箱缺失/非法只记该人 `failed`，其余照发。
+  - `remind` → **整批只发一封**：收件人全部放在 **BCC 密送**（To 填 AI 邮箱自己）；`test` → 只发给 `targets[0].email` 一个人。不拆成多封、不加收件人、不加抄送。
+- **收件人只能来自 `job.targets`**：每人必须有合法邮箱。`remind` 里任何一个邮箱缺失/非法就不发送整条 `failed`；`mail_*` 里只把缺邮箱的人记 `failed`。绝不把多位同学放进同一个 To / Cc 让彼此看见。
+- **内容逐字照用**：主题 = `job.subject` 原文；正文按上面规则取原文（`target.body` 已含称呼/信息表/专属链接/截止提示，不要改写）；不改一个字，不加称呼、不添附件、不加入未在任务里的信息，也不要把 A 同学的链接发给 B 同学。
+- **用本机 WorkBuddy 的 AI 邮箱（Agent Mail 连接器）发**：不换别的发件方式、不登录第三方邮箱、不写 SMTP。若连接器不可用或未授权 → `failed`（detail 写明原因）。每日配额 50 封，逐人发送时接近上限要注意配额用尽，发到一半用尽就停下写 `partial`。
+- **确认**：页面确认已表达发送决定；若发信工具本身仍弹出确认卡片，按工具提示点一次确认即可，不要回聊天里再问一遍。用户拒绝或工具报权限/配额错误 → 停止并如实写回执，不绕过、不换通道。
+- **写回回执**：同上文回执格式；`sent` 填已发到的同学姓名（一个不落），`failed` 逐人写原因。detail 说明用了 WorkBuddy AI 邮箱、逐人发送封数（或 BCC 群发人数 / 测试邮件收件人）。
 
 ## 微信群通道（channel=wechat）
 

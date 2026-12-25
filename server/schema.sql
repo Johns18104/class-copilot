@@ -177,3 +177,99 @@ CREATE TABLE IF NOT EXISTS material_marks (
   PRIMARY KEY (task_id, roster_id)
 );
 CREATE INDEX IF NOT EXISTS idx_material_marks_status ON material_marks(task_id, status_id);
+
+-- 邮件通知（M4.2）：SMTP 发件账号（密码只存本机数据库，接口不回传明文；多账号按 sort_no 轮发）
+CREATE TABLE IF NOT EXISTS mail_accounts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id   INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  label      TEXT NOT NULL DEFAULT '',
+  host       TEXT NOT NULL,
+  port       INTEGER NOT NULL DEFAULT 465,
+  secure     INTEGER NOT NULL DEFAULT 1,           -- 1 = 465 隐式 TLS；0 = 587 STARTTLS
+  username   TEXT NOT NULL,
+  password   TEXT NOT NULL,
+  from_name  TEXT NOT NULL DEFAULT '',
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  sort_no    INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mail_accounts_class ON mail_accounts(class_id, sort_no, id);
+
+-- 邮件发送批次：kind = notice（普通通知）| confirm（信息确认首发 / 补发）| remind（提醒未提交）
+-- channel = smtp（直连 SMTP）| workbuddy（WorkBuddy AI 邮箱，outbox 逐人执行）
+CREATE TABLE IF NOT EXISTS mail_sends (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id    INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL DEFAULT 'notice',
+  channel     TEXT NOT NULL DEFAULT 'smtp',
+  subject     TEXT NOT NULL DEFAULT '',
+  body        TEXT NOT NULL DEFAULT '',            -- 正文留档（纯文本，≤5000 字；确认任务存说明）
+  campaign_id INTEGER,
+  job_id      INTEGER,                             -- workbuddy 通道对应的 notify_jobs.id
+  base_url    TEXT NOT NULL DEFAULT '',            -- 生成确认链接用的服务地址
+  total       INTEGER NOT NULL DEFAULT 0,
+  sent        INTEGER NOT NULL DEFAULT 0,
+  failed      INTEGER NOT NULL DEFAULT 0,
+  skipped     INTEGER NOT NULL DEFAULT 0,
+  status      TEXT NOT NULL DEFAULT 'queued',      -- queued | running | done | partial | failed | cancelled
+  error       TEXT NOT NULL DEFAULT '',
+  created_by  INTEGER,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mail_sends_class ON mail_sends(class_id, id);
+
+-- 每个收件人的发送结果：status = pending | ok | failed | skipped
+CREATE TABLE IF NOT EXISTS mail_send_items (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  send_id    INTEGER NOT NULL REFERENCES mail_sends(id) ON DELETE CASCADE,
+  roster_id  INTEGER,
+  name       TEXT NOT NULL DEFAULT '',
+  email      TEXT NOT NULL DEFAULT '',
+  status     TEXT NOT NULL DEFAULT 'pending',
+  via        TEXT NOT NULL DEFAULT '',             -- 实际发信账号（标签 / 账号）或 workbuddy
+  resp       TEXT NOT NULL DEFAULT '',             -- SMTP 250 回执原文
+  error      TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mail_send_items_send ON mail_send_items(send_id, id);
+
+-- 信息确认任务：标题、说明、截止时间、表头与每列防呆规则（JSON）
+CREATE TABLE IF NOT EXISTS confirm_campaigns (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id   INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  title      TEXT NOT NULL,
+  intro      TEXT NOT NULL DEFAULT '',
+  deadline   TEXT NOT NULL DEFAULT '',
+  headers    TEXT NOT NULL DEFAULT '[]',
+  fields     TEXT NOT NULL DEFAULT 'null',
+  created_by INTEGER,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_confirm_campaigns_class ON confirm_campaigns(class_id, id);
+
+-- 每位收件人：原始那一行 + 唯一 token（确认链接的凭据）
+CREATE TABLE IF NOT EXISTS confirm_recipients (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  campaign_id  INTEGER NOT NULL REFERENCES confirm_campaigns(id) ON DELETE CASCADE,
+  send_id      INTEGER,
+  roster_id    INTEGER,
+  name         TEXT NOT NULL DEFAULT '',
+  student_no   TEXT NOT NULL DEFAULT '',
+  email        TEXT NOT NULL DEFAULT '',
+  orig_row     TEXT NOT NULL DEFAULT '[]',
+  token        TEXT NOT NULL UNIQUE,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_confirm_recipients_camp ON confirm_recipients(campaign_id, id);
+
+-- 同学提交的反馈：choice = ok（未改动，已确认）| change（改动过，需修改）；可重复提交覆盖
+CREATE TABLE IF NOT EXISTS confirm_responses (
+  recipient_id INTEGER PRIMARY KEY REFERENCES confirm_recipients(id) ON DELETE CASCADE,
+  choice       TEXT NOT NULL,
+  comment      TEXT NOT NULL DEFAULT '',
+  row          TEXT NOT NULL DEFAULT '[]',
+  updated_at   TEXT NOT NULL
+);
