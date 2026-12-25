@@ -987,6 +987,7 @@ export function renderMail(el, { cls }) {
 
   function renderAccounts() {
     if (!accounts.length) {
+      mount(accList);
       accList.hidden = true;
       accEmpty.hidden = false;
       mount(accEmpty, h('div', { class: 'empty', text: '还没有配置 SMTP 发件账号。不配也能用：发信会自动改走 WorkBuddy AI 邮箱（由本机 WorkBuddy 逐人发送）。' }));

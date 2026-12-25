@@ -12,6 +12,15 @@ const STATUS_LABEL = { unread: '未读', read: '已读', done: '已处理' };
 const STATUS_BADGE = { unread: 'badge badge-danger', read: 'badge', done: 'badge badge-ok' };
 const FILTERS = [['all', '全部'], ['unread', '未读'], ['read', '已读'], ['done', '已处理']];
 
+/** 同步侧栏「匿名树洞」未读角标（状态 / 备注 / 删除 / 加载后立即更新，不等 30 秒轮询） */
+function syncNavBadge(counts) {
+  const badge = document.querySelector('.nav-badge');
+  if (!badge) return;
+  const unread = (counts && counts.unread) || 0;
+  badge.textContent = unread > 99 ? '99+' : String(unread);
+  badge.classList.toggle('hidden', unread <= 0);
+}
+
 export async function renderTreehole(el, { cls } = {}) {
   const state = {
     posts: [], counts: { unread: 0, read: 0, done: 0, total: 0 }, meta: null,
@@ -80,6 +89,7 @@ export async function renderTreehole(el, { cls } = {}) {
       state.posts = res.posts || [];
       state.counts = res.counts || state.counts;
       state.meta = res.meta || null;
+      syncNavBadge(state.counts);
       errEl.classList.add('hidden');
       paintMeta();
       paintFilters();
@@ -186,6 +196,7 @@ export async function renderTreehole(el, { cls } = {}) {
       const res = await api(`/api/treehole/${p.id}`, { method: 'PATCH', body: { status: st } });
       Object.assign(p, res.post);
       state.counts = res.counts || state.counts;
+      syncNavBadge(state.counts);
       toast(`#${p.id} 已标为「${STATUS_LABEL[st]}」`);
       paintFilters();
       paintList();
@@ -202,6 +213,7 @@ export async function renderTreehole(el, { cls } = {}) {
       const res = await api(`/api/treehole/${p.id}`, { method: 'PATCH', body: { note } });
       Object.assign(p, res.post);
       state.counts = res.counts || state.counts;
+      syncNavBadge(state.counts);
       toast(note ? '备注已保存' : '备注已清空');
       paintFilters();
       paintList();
@@ -217,6 +229,7 @@ export async function renderTreehole(el, { cls } = {}) {
       const res = await api(`/api/treehole/${p.id}`, { method: 'DELETE' });
       state.posts = state.posts.filter((x) => x.id !== p.id);
       state.counts = res.counts || state.counts;
+      syncNavBadge(state.counts);
       toast(`已删除 #${p.id}`);
       paintFilters();
       paintList();
