@@ -399,9 +399,13 @@ export function createMailRoutes({ store, config, mailer, requireUser, appBase }
         ].map(esc).join(','));
       }
       const csv = '\ufeff' + lines.join('\r\n');
+      const dlName = `信息确认-${String(c.title || '').replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80) || '汇总'}.csv`;
       return {
         __raw: true, status: 200,
-        headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="confirm-${c.id}.csv"` },
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="confirm-${c.id}.csv"; filename*=UTF-8''${encodeURIComponent(dlName)}`,
+        },
         body: Buffer.from(csv, 'utf8'),
       };
     },

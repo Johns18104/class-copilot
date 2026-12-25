@@ -599,7 +599,7 @@ export function renderMail(el, { cls }) {
     const open = expandedCampaigns.has(c.id);
     const actions = h('div', { class: 'job-actions' },
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => toggleCampaign(c) }, open ? '收起明细' : '查看明细'),
-      h('a', { class: 'btn btn-ghost btn-sm', href: `/api/mail/campaigns/${c.id}/csv`, download: `信息确认-${c.title}.csv` }, '导出 CSV'),
+      h('a', { class: 'btn btn-ghost btn-sm', href: `/api/mail/campaigns/${c.id}/csv`, download: `信息确认-${String(c.title || '').replace(/[\\/:*?"<>|\r\n]/g, '_')}.csv` }, '导出 CSV'),
       h('button', {
         class: 'btn btn-primary btn-sm', type: 'button', disabled: c.total - c.ok <= 0,
         title: c.total - c.ok <= 0 ? '所有同学都已确认' : '',
@@ -988,6 +988,7 @@ export function renderMail(el, { cls }) {
   function renderAccounts() {
     if (!accounts.length) {
       accList.hidden = true;
+      accEmpty.hidden = false;
       mount(accEmpty, h('div', { class: 'empty', text: '还没有配置 SMTP 发件账号。不配也能用：发信会自动改走 WorkBuddy AI 邮箱（由本机 WorkBuddy 逐人发送）。' }));
       return;
     }
