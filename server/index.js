@@ -134,7 +134,7 @@ server.listen(config.port, config.host, () => {
   console.log(`Class Copilot ${config.version} 已启动：http://${config.host}:${config.port}（本机访问 http://${displayHost}:${config.port}）`);
   console.log(`数据目录：${config.dataDir}`);
   if (storage.mode === 's3') {
-    console.log(`文件存储：对象存储（S3 兼容）${storage.endpointHost} / 桶 ${storage.bucket}${storage.prefix ? ` / 前缀 ${storage.prefix}` : ''}`);
+    console.log('文件存储：对象存储（S3 兼容），端点 / 桶 / 前缀见 S3_* 环境变量');
   } else {
     console.log('文件存储：本地磁盘（uploads/）');
   }

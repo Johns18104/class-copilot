@@ -185,8 +185,8 @@ async function renderOverview(el, { me, cls }) {
 
     const roadmap = h('div', { class: 'panel' },
       h('h2', { text: '接下来上线的模块' }),
-      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计、邮件通知、匿名树洞、名单核查已经上线；云托管适配器、演示模式会按里程碑陆续接进来。' }),
-      h('div', { class: 'soon-box' }, '云托管适配器 · 演示模式（规划中）')
+      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计、邮件通知、匿名树洞、名单核查、云托管适配已经上线；演示模式会按里程碑陆续接进来。' }),
+      h('div', { class: 'soon-box' }, '演示模式（规划中）')
     );
 
     mount(el, header, stats, roadmap, recent);

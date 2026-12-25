@@ -182,9 +182,6 @@ function createS3Storage(sc, localRoot) {
     mode: 's3',
     label: '对象存储（S3 兼容）',
     keyOf: uploadKeyOf,
-    bucket,
-    prefix,
-    endpointHost: endpoint.host,
     async put(key, buf) {
       const res = await request('PUT', key, buf);
       try { await res.arrayBuffer(); } catch { /* 忽略响应体 */ }

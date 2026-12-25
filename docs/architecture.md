@@ -64,7 +64,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 ### 健康检查与启动
 
 - `GET /api/health` → `{ok:true, version, storage:'local'|'s3'}`；先跑一次 `SELECT 1`，数据库不可用返回 503。不返回桶名、端点、密钥；不做对象存储网络探测（健康检查要快）。
-- 启动日志：监听地址、数据目录、存储模式（s3 时只打印端点主机 / 桶 / 前缀，不打印密钥）、反向代理模式提示。
+- 启动日志：监听地址、数据目录、存储模式（`local` / `s3`；s3 时也只打印「对象存储（S3 兼容）」，不打印端点、桶名、前缀与密钥）、反向代理模式提示。
 - 优雅退出：收到 SIGTERM / SIGINT 后 `server.close()` + 关闭空闲连接 + `db.close()`，5 秒兜底强退。
 - Docker：`node:24-slim`，`COPY --chown=node:node`，`/data` 归 `node` 用户，`USER node`，`HEALTHCHECK` 用 Node 原生 `fetch` 访问 `/api/health`；compose 用命名卷 `cc-data` 持久化 `/data`，环境变量通过 `.env` 注入。
 
