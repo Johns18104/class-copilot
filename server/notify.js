@@ -45,6 +45,34 @@ export function platformInfo(root, channel, platform = process.platform) {
  * 群名、收件人、正文都由执行器自己用 GET /api/notify/job/:token 拉取。
  * 直接把当前平台要读的参考文档路径写进来，省掉执行器自己找目录、读错平台那一步。
  */
+/** 邮箱通道：未交提醒主题 */
+export function emailSubject({ cls, task }) {
+  const name = (cls && cls.name) || '班级';
+  return `【未交提醒】「${task.title}」— ${name}`;
+}
+
+export function testEmailSubject(cls) {
+  const name = (cls && cls.name) || '班级';
+  return `【测试】${name} 班级工作台通知邮箱`;
+}
+
+export function testEmailMessage({ cls, baseUrl }) {
+  const who = [cls && cls.school, cls && cls.college, cls && cls.grade, cls && cls.name].filter(Boolean).join(' · ') || '你的班级';
+  return [
+    '这是一封来自班级工作台的测试邮件。',
+    '',
+    `能收到这封邮件，说明本机 WorkBuddy 的 AI 邮箱工作正常，「${who}」的通知可以发到你的通知邮箱了。`,
+    '',
+    `班级工作台：${baseUrl}`,
+  ].join('\n');
+}
+
+/** 邮件正文末尾的固定落款（由执行器按原文追加，不得改写） */
+export function mailFooter(cls) {
+  const who = [cls && cls.school, cls && cls.college, cls && cls.grade, cls && cls.name].filter(Boolean).join(' ') || '班级';
+  return `本邮件由「${who}」班级工作台通过 WorkBuddy AI 邮箱自动发出，请勿直接回复。`;
+}
+
 export function buildAgentPrompt({ job, baseUrl, root, platform = process.platform }) {
   const p = platformInfo(root, job.channel, platform);
   return [
@@ -75,6 +103,8 @@ export function mapNotifyJob(row, { includePrompt, baseUrl, root } = {}) {
     taskId: row.task_id,
     channel: row.channel,
     channelLabel: CHANNELS[row.channel] || row.channel,
+    kind: row.kind || 'remind',
+    subject: row.subject || '',
     status: row.status,
     groupName: row.group_name,
     message: row.message,

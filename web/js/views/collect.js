@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { h, mount, toast, fmtTime, fmtSize, copyText, openModal } from '../ui.js';
+import { openJobCreated, showManualCopy } from '../notify-ui.js';
 
 const TYPE_LABELS = { doc: '文档', sheet: '表格', slide: '演示', image: '图片', archive: '压缩包' };
 const TYPE_HINTS = {
@@ -319,6 +320,11 @@ const JOB_BADGES = {
 function jobRow(job, onChanged) {
   const [badgeCls, badgeText] = JOB_BADGES[job.status] || ['badge', job.status];
   const names = job.targets.map((t) => t.name).join('、');
+  const isEmail = job.channel === 'email';
+  const titleText = isEmail
+    ? (job.kind === 'test' ? `邮箱 · 测试邮件 → ${job.groupName}` : `邮箱 · 群发 ${job.targetCount} 人（BCC）`)
+    : `微信群 · 群「${job.groupName || '—'}」`;
+  const whoText = isEmail && job.kind === 'test' ? `收件人：${names}` : `提醒 ${job.targetCount} 人：${names}`;
   const r = job.receipt || {};
   const receiptLines = [];
   if (r.detail) receiptLines.push(r.detail);
@@ -357,9 +363,9 @@ function jobRow(job, onChanged) {
     h('div', { class: 'job-main' },
       h('div', { class: 'job-line' },
         h('span', { class: 'job-time', text: fmtTime(job.createdAt) }),
-        h('span', { class: 'job-title', text: `${job.channelLabel} · 群「${job.groupName || '—'}」` }),
+        h('span', { class: 'job-title', text: titleText }),
         h('span', { class: badgeCls, text: badgeText }),
-        h('span', { class: 'muted', text: `提醒 ${job.targetCount} 人：${names}` })
+        h('span', { class: 'muted', text: whoText })
       ),
       receiptLines.length
         ? h('div', { class: 'job-receipt', text: `${fmtTime(job.executedAt)} 回执：${receiptLines.join('；')}` })
@@ -384,7 +390,7 @@ function startJobsPanel(panel, taskId) {
       h('h2', { text: '通知记录' }),
       jobs.length
         ? h('div', { class: 'job-list' }, jobs.map((j) => jobRow(j, refresh)))
-        : h('div', { class: 'empty', text: '还没有发过提醒。点上方「一键提醒未交」，在确认弹窗里确认后由本机 WorkBuddy 打开微信群发送，回执会显示在这里。' })
+        : h('div', { class: 'empty', text: '还没有发过提醒。点上方「一键提醒未交」，在确认弹窗里选微信群或邮箱并确认，由本机 WorkBuddy 发送后，回执会显示在这里。' })
     );
     if (jobs.some((j) => j.status === 'queued') && panel.isConnected) {
       timer = setTimeout(refresh, 4000);
@@ -401,17 +407,63 @@ async function openRemind(cls, task, unsubmitted, reload) {
     return toast(e.message || '加载失败', 'err');
   }
   if (!preview.targets.length) return toast('没有未交的同学');
+  const emailReady = preview.targets.filter((t) => t.email).length;
 
   openModal((body, close) => {
+    let channel = 'wechat';
     const group = h('input', { type: 'text', value: preview.groupName || '', placeholder: '例如：专硕 4 班班级群', maxlength: '60' });
     const msg = h('textarea', { rows: '5', maxlength: '800' });
     msg.value = preview.message;
 
     const checks = preview.targets.map((t) => {
       const box = h('input', { type: 'checkbox', checked: true });
-      const node = h('label', { class: 'check' }, box, t.name, t.studentNo ? h('small', { text: t.studentNo }) : null);
-      return { t, box, node };
+      const rec = { t, box, wechatChecked: true, emailChecked: !!t.email };
+      box.addEventListener('change', () => {
+        if (channel === 'email') rec.emailChecked = box.checked; else rec.wechatChecked = box.checked;
+      });
+      rec.node = h('label', { class: 'check' }, box, t.name,
+        h('small', { text: [t.studentNo, t.email || '缺邮箱'].filter(Boolean).join(' · ') }));
+      return rec;
     });
+
+    const desc = h('p', { class: 'desc' });
+    const emailNote = h('div', { class: 'hint email-note' });
+    const groupField = h('div', { class: 'field' },
+      h('label', {}, '微信群名称', h('span', { class: 'req', text: '*' })),
+      group,
+      preview.groupName ? null : h('div', { class: 'hint', text: '还没保存默认群名。填好后到「设置 → 通知设置」保存一次，以后就会自动带出来。' })
+    );
+
+    const btnWechat = h('button', { class: 'seg-tab active', type: 'button' }, '微信群');
+    const btnEmail = h('button', { class: 'seg-tab', type: 'button' }, `邮箱（${emailReady} 人有邮箱）`);
+
+    function applyChannel() {
+      groupField.classList.toggle('hidden', channel !== 'wechat');
+      for (const c of checks) {
+        const missing = !c.t.email;
+        c.box.disabled = channel === 'email' && missing;
+        c.box.checked = channel === 'email' ? (!missing && c.emailChecked) : c.wechatChecked;
+        c.node.classList.toggle('disabled', channel === 'email' && missing);
+      }
+      if (channel === 'email') {
+        const miss = preview.targets.length - emailReady;
+        emailNote.textContent = emailReady
+          ? `会用本机 WorkBuddy 的 AI 邮箱发一封邮件，收件人放 BCC 密送（同学之间互不可见）。${miss ? `有 ${miss} 位同学缺邮箱，已置灰；去「班级名单」补全后即可勾选。` : ''}`
+          : '名单里还没有任何同学的邮箱：请先到「班级名单」补全邮箱，再回来用邮箱提醒。';
+        desc.textContent = '确认后生成一条邮箱通知任务并唤起本机 WorkBuddy，由它用你的 WorkBuddy AI 邮箱（Agent Mail）把提醒发到同学邮箱。点「确认」这一步就是你的发送决定。';
+      } else {
+        emailNote.textContent = '';
+        desc.textContent = '确认后生成一条通知任务并唤起本机 WorkBuddy，由它打开你的微信电脑版，在群里真实 @ 未交同学并发送正文。点「确认」这一步就是你的发送决定。';
+      }
+    }
+    function setChannel(v) {
+      channel = v;
+      btnWechat.classList.toggle('active', v === 'wechat');
+      btnEmail.classList.toggle('active', v === 'email');
+      applyChannel();
+    }
+    btnWechat.addEventListener('click', () => setChannel('wechat'));
+    btnEmail.addEventListener('click', () => setChannel('email'));
 
     const errBox = h('div', { class: 'err hidden' });
     const setErr = (m) => { errBox.textContent = m || ''; errBox.classList.toggle('hidden', !m); };
@@ -421,9 +473,9 @@ async function openRemind(cls, task, unsubmitted, reload) {
     const cancelBtn = h('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, '取消');
 
     async function submit(autoOpen) {
-      const targetIds = checks.filter((c) => c.box.checked).map((c) => c.t.rosterId);
-      if (!targetIds.length) return setErr('至少勾选一位要提醒的同学');
-      if (!group.value.trim()) return setErr('请填写班级微信群名称（填一次后可在「设置」里保存为默认）');
+      const targetIds = checks.filter((c) => c.box.checked && !c.box.disabled).map((c) => c.t.rosterId);
+      if (!targetIds.length) return setErr(channel === 'email' ? '至少勾选一位有邮箱的同学' : '至少勾选一位要提醒的同学');
+      if (channel === 'wechat' && !group.value.trim()) return setErr('请填写班级微信群名称（填一次后可在「设置」里保存为默认）');
       if (!msg.value.trim()) return setErr('提醒正文不能为空');
       setErr('');
       confirmBtn.disabled = true;
@@ -432,7 +484,12 @@ async function openRemind(cls, task, unsubmitted, reload) {
       try {
         res = await api(`/api/collect/tasks/${encodeURIComponent(task.id)}/notify`, {
           method: 'POST',
-          body: { groupName: group.value.trim(), message: msg.value.trim(), targetIds },
+          body: {
+            channel,
+            groupName: channel === 'wechat' ? group.value.trim() : '',
+            message: msg.value.trim(),
+            targetIds,
+          },
         });
       } catch (e) {
         setErr(e.message || '生成通知任务失败');
@@ -441,21 +498,21 @@ async function openRemind(cls, task, unsubmitted, reload) {
         return;
       }
       reload();
-      showJobCreated(body, close, res.job, autoOpen);
+      openJobCreated(body, close, res.job, autoOpen);
     }
-
     confirmBtn.addEventListener('click', () => submit(true));
     copyBtn.addEventListener('click', () => submit(false));
 
     mount(body,
       h('h2', { text: `提醒未交同学（${preview.targets.length} 人）` }),
-      h('p', { class: 'desc', text: '确认后生成一条通知任务并唤起本机 WorkBuddy，由它打开你的微信电脑版，在群里真实 @ 未交同学并发送正文。点「确认」这一步就是你的发送决定。' }),
-      errBox,
+      desc,
       h('div', { class: 'field' },
-        h('label', {}, '微信群名称', h('span', { class: 'req', text: '*' })),
-        group,
-        preview.groupName ? null : h('div', { class: 'hint', text: '还没保存默认群名。填好后到「设置 → 通知设置」保存一次，以后就会自动带出来。' })
+        h('label', { text: '发送渠道' }),
+        h('div', { class: 'seg-tabs' }, btnWechat, btnEmail),
+        emailNote
       ),
+      errBox,
+      groupField,
       h('div', { class: 'field' },
         h('label', { text: '提醒正文（可在下面勾选要提醒的同学）' }),
         h('div', { class: 'checks job-targets' }, checks.map((c) => c.node))
@@ -463,69 +520,7 @@ async function openRemind(cls, task, unsubmitted, reload) {
       h('div', { class: 'field' }, msg),
       h('div', { class: 'action-row row-end' }, cancelBtn, copyBtn, confirmBtn)
     );
-    setTimeout(() => { if (!group.value) group.focus(); }, 30);
+    applyChannel();
+    setTimeout(() => { if (channel === 'wechat' && !group.value) group.focus(); }, 30);
   });
-}
-
-/** 自动复制被浏览器拦下时的兜底：给一个已选中的文本框，手动 Ctrl/⌘+C */
-function showManualCopy(text) {
-  openModal((body, close) => {
-    const ta = h('textarea', { class: 'manual-copy', rows: '7', readonly: '' });
-    ta.value = text || '';
-    mount(body,
-      h('h2', { text: '自动复制被浏览器拦了' }),
-      h('p', { class: 'desc', text: '刚才浏览器弹的「要打开 WorkBuddy 吗」确认框会抢走页面焦点，导致自动复制失败。下面已选中指令全文，按 Ctrl/⌘+C 复制；或者关掉确认框后回到页面再点一次「复制指令」。' }),
-      ta,
-      h('div', { class: 'action-row' },
-        h('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, '关闭')
-      )
-    );
-    setTimeout(() => { ta.focus(); ta.select(); }, 30);
-  });
-}
-
-function showJobCreated(body, close, job, autoOpen) {
-  const names = job.targets.map((t) => t.name).join('、');
-  const prompt = job.prompt || '';
-
-  const ta = h('textarea', { class: 'manual-copy', rows: '7', readonly: '' });
-  ta.value = prompt;
-  const fallback = h('div', { class: 'copy-fallback hidden' },
-    h('div', { class: 'hint', text: '自动复制被浏览器拦了（多半是刚才的「要打开 WorkBuddy 吗」确认框还没点掉）。下面已选中指令全文，直接按 Ctrl/⌘+C 复制；关掉确认框后再点一次「复制指令」也可以。' }),
-    ta
-  );
-
-  async function doCopy() {
-    if (await copyText(prompt)) {
-      fallback.classList.add('hidden');
-      toast('指令已复制');
-      return;
-    }
-    fallback.classList.remove('hidden');
-    setTimeout(() => { ta.focus(); ta.select(); }, 30);
-    toast('自动复制失败，已选中指令文本，请按 Ctrl/⌘+C', 'err');
-  }
-
-  mount(body,
-    h('h2', { text: '通知任务已生成' }),
-    h('p', { class: 'desc', text: `已交给本机 WorkBuddy：打开微信群「${job.groupName}」，真实 @ ${names}，发送正文。执行完成后回执会自动显示在下方「通知记录」里。` }),
-    autoOpen
-      ? h('div', { class: 'notice notice-info' },
-          '如果浏览器弹出「要打开 WorkBuddy 吗？」，点「允许」。如果 WorkBuddy 已经开着，系统可能只把窗口提到前台、不新建会话：这时点下面的「复制指令」，切到 WorkBuddy 任意对话粘贴并发送，它就会开始执行。')
-      : h('div', { class: 'notice notice-info' }, '指令已生成。切到本机 WorkBuddy，新开一个对话粘贴并回车即可。'),
-    fallback,
-    h('div', { class: 'action-row' },
-      job.deepLink ? h('a', { class: 'btn btn-primary', href: job.deepLink }, '打开 WorkBuddy') : null,
-      h('button', { class: 'btn btn-ghost', type: 'button', onClick: doCopy }, '复制指令'),
-      h('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, '关闭')
-    )
-  );
-
-  if (!autoOpen) doCopy();
-
-  if (autoOpen && job.deepLink) {
-    setTimeout(() => {
-      try { window.location.href = job.deepLink; } catch { /* 浏览器拦截时用弹窗里的按钮兜底 */ }
-    }, 120);
-  }
 }

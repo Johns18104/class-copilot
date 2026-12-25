@@ -20,5 +20,10 @@ export function openDb(dataDir) {
   const hasPublicId = db.prepare("PRAGMA table_info(classes)").all().some((c) => c.name === 'public_id');
   if (!hasPublicId) db.exec("ALTER TABLE classes ADD COLUMN public_id TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS uq_classes_public ON classes(public_id) WHERE public_id <> ''");
+
+  // 老库升级：M3.5 通知任务增加 kind（remind/test）与 subject（邮件主题）
+  const jobCols = db.prepare('PRAGMA table_info(notify_jobs)').all().map((c) => c.name);
+  if (!jobCols.includes('kind')) db.exec("ALTER TABLE notify_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'remind'");
+  if (!jobCols.includes('subject')) db.exec("ALTER TABLE notify_jobs ADD COLUMN subject TEXT NOT NULL DEFAULT ''");
   return db;
 }

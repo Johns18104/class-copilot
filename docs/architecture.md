@@ -120,22 +120,24 @@ WorkBuddy AI 邮箱（Agent Mail，地址形如 `xxxx@agent.qq.com`）是绑定�
 - 每封发送默认要用户确认一次；同一批任务用户明确授权后，WorkBuddy 才可对后续邮件跳过确认。
 - 发件人是随机串地址（如 `yfjs0680@agent.qq.com`），收件人可能觉得陌生或判垃圾邮件；邮件正文要写明「由 XX 班班级工作台通过 WorkBuddy 邮箱发出」，重要事情仍应同时发微信群。
 
-**因此邮件模块的设计：**
+**因此邮件模块（M3.5 已实现）的设计：**
 
-- 全班 35 人逐人发（一人一封、带个人确认链接）一次就消耗 35 封 ≈ 一天只能发一轮 → 支持**只给未确认 / 未提交的人补发**（增量重发），少发一封是一封。
-- 普通通知可走「一封 BCC 群发」，只占 1 封配额，但没有个人称呼与个人链接。
-- 匿名树洞 / 待办的「通知班长」：发给设置里的班长通知邮箱（留空则只在应用内提醒，不耗配额）。
-- outbox 记录每封的用途、收件人、状态（待发 / 已发 / 失败 / 已跳过）、回执时间和失败原因，可重试失败项。
-- 自定义 SMTP 作为可选降级通道（给没有 WorkBuddy 的部署者），默认关闭；设置里不配置就不显示、不存任何凭据。
-
-**批量发送的确认流程（先发 1 封试水，再放行剩余）：**
-
-1. 页面点「发送邮件」→ 确认框写清收件人、正文预览、本批消耗配额 → 用户点确认（表达整批意图）；
-2. WorkBuddy 只发**第 1 封**（例如发给班长自己或名单第一位），把实际发出的内容 / 回执展示给用户；
-3. 用户确认无误 → 放行剩余；WorkBuddy 逐封发送，中途失败立即停下，报告已发 / 未发名单；
-4. 每封结果写回 outbox，页面显示回执；未发出的可一键重试。
+- 未交提醒：**一封邮件、BCC 密送**全部目标同学，只占 1 封配额，同学之间互相看不到邮箱。不逐人拆封（全班逐人发一轮会吃掉 30+ 封 ≈ 一天配额），带个人称呼/个人确认链接的增量补发留给 M4「邮件通知」模块。
+- 设置页「发送测试邮件」：生成 `kind=test` 的任务发到设置里的通知邮箱，用来验证本机 WorkBuddy 的 AI 邮箱是否可用；设置页显示最近一次测试邮件状态。
+- 正文末尾统一追加服务端下发的 `footer` 落款（学校 / 学院 / 年级 / 班级），满足「写明由 XX 班班级工作台通过 WorkBuddy 邮箱发出」。
+- 邮箱任务同样走 `notify_jobs` outbox：`channel=email`、`kind=remind|test`、`subject`、`targets` 带 `email`；回执写回同一接口，详情页「通知记录」与设置页都能看到结果。
+- 发送决定仍由真人在页面确认；Agent Mail 工具若强制要求一次确认卡片，执行器按工具提示让用户点一次，不绕过、不换通道。
+- 自定义 SMTP 降级通道、匿名树洞 / 待办的「通知班长」规划在 M4，不在本阶段；当前不保存任何第三方发信凭据。
 
 **总原则：任何情况下，发送决定由真人做出；AI 不自行发起批量发送。**
+
+### 邮箱通道链路（M3.5）
+
+1. `GET /api/collect/tasks/:id/remind` 返回未交同学的 `email`；弹窗里可切「发送渠道：微信群 / 邮箱（N 人有邮箱）」，缺邮箱的同学置灰不可选。`POST /api/collect/tasks/:id/notify` 校验 `channel=email` 时每个目标都有邮箱，否则 400 并列出缺邮箱姓名；通过后写入 `notify_jobs`（`channel=email`、`kind=remind`，`subject = 【未交提醒】「任务名」— 班级名`）。
+2. 设置页 `POST /api/class/test-mail` 生成 `kind=test` 任务（`group_name` 即收件邮箱，`subject = 【测试】班级名 班级工作台通知邮箱`）。
+3. 深链 prompt 与其他任务相同（`platformInfo` 对 email 固定给 `references/mail.md`）。执行器 `GET /api/notify/job/:token` 拿到 `kind`、`subject`、`message`、`footer`、`targets[].email`。
+4. 按 `references/mail.md`：`GetMe` 确认 AI 邮箱与配额（50 封/天）→ 调 Agent Mail 发信工具发**唯一一封**（remind：To=自己、BCC=全部同学；test：To=通知邮箱）→ `POST receipt` 写回。邮箱任务不做截图、不需要键鼠，正常 3~4 次工具调用完成。
+5. 缺邮箱、连接器未授权、配额不足、确认被拒等硬停条件一律写 `failed` 回执，不换通道、不拆多封。
 
 ## 权限模型
 
@@ -144,14 +146,14 @@ WorkBuddy AI 邮箱（Agent Mail，地址形如 `xxxx@agent.qq.com`）是绑定�
 | 管理员（班长 / 班委） | 账号 + 密码登录 | 可多个；后续支持添加/停用与按人日志 |
 | 同学 | 打开班级入口链接，选自己的名字 | 免登录；通过签名 cookie 记住选择，见「文档在线收集」 |
 
-## WorkBuddy 联动（M3 · 已实现微信通道）
+## WorkBuddy 联动（M3 + M3.5 · 微信与邮箱通道已实现）
 
 ### 数据模型：`notify_jobs`
 
-- `class_id` / `task_id`：属于哪个班、哪个收集任务；`channel`：`wechat`（`email` 预留给后续）
+- `class_id` / `task_id`：属于哪个班、哪个收集任务；`channel`：`wechat` | `email`；`kind`：`remind`（未交提醒）| `test`（测试邮件）；`subject`：邮件主题（微信任务为空）
 - `status`：`queued`（待执行）→ `sent` / `partial` / `failed`（回执写回）；`queued` 可被管理员 `cancelled`
 - `token`：44 位随机串，本机 WorkBuddy 拉取任务和写回回执的唯一凭据；`base_url`：生成本条任务时管理员访问的地址
-- `group_name`、`message`、`targets`（`[{rosterId, name, studentNo}]`）：页面确认弹窗里最终确定的发送内容
+- `group_name`、`message`、`targets`（`[{rosterId, name, studentNo, email}]`）：页面确认弹窗里最终确定的发送内容；邮箱任务 `group_name` 对 `test` 是收件邮箱、对 `remind` 为空
 - `created_by_name`、`created_at`、`confirmed_at`、`executed_at`、`receipt`（回执 JSON：`status/detail/sent/failed/reportedAt`）、`attempts`
 
 ### 链路
@@ -173,7 +175,7 @@ WorkBuddy AI 邮箱（Agent Mail，地址形如 `xxxx@agent.qq.com`）是绑定�
 
 - 令牌接口不需要管理员会话，但只暴露单条通知自身的字段；不返回班级名单、管理员信息。
 - 回执只能写一次（已写回再 POST 409）；`cancelled` 的令牌拉取返回 410、写回 409 —— 防止取消后误发、重复发、覆盖结果。
-- 技能硬规则：群名逐字一致、每个目标必须能唯一确认、同名歧义即停；找不到群/找不到人写 `failed`/`partial` 回执，不新建群、不改发私聊、不改正文、不发给名单外的人。
+- 技能硬规则：微信——群名逐字一致、每个目标必须能唯一确认、同名歧义即停；找不到群/找不到人写 `failed`/`partial` 回执，不新建群、不改发私聊、不改正文、不发给名单外的人。邮箱——只发一封（remind 全部 BCC，test 只发通知邮箱）、收件人只能来自 `targets`、主题/正文/落款逐字照用、不暴露同学邮箱、不换通道。
 - 后续「本地桥」（127.0.0.1 常驻转发）规划：免去浏览器外链确认、支持长内容与更长回执，本阶段先不实现。
 
 ### 执行方式：默认当前桌面，虚拟桌面只作可选

@@ -266,7 +266,7 @@ export function createStore(db) {
       const task = store.getCollectTask(classId, taskId);
       if (!task) return null;
       const targets = db.prepare(`
-        SELECT r.id AS rosterId, r.name, r.student_no AS studentNo
+        SELECT r.id AS rosterId, r.name, r.student_no AS studentNo, r.email
         FROM collect_task_targets tt JOIN roster r ON r.id = tt.roster_id
         WHERE tt.task_id = ? ORDER BY r.id
       `).all(taskId);
@@ -283,7 +283,7 @@ export function createStore(db) {
       const unsubmitted = [];
       for (const t of targets) {
         const fs = filesBy.get(t.rosterId) || [];
-        const item = { rosterId: t.rosterId, name: t.name, studentNo: t.studentNo, files: fs };
+        const item = { rosterId: t.rosterId, name: t.name, studentNo: t.studentNo, email: t.email || '', files: fs };
         if (fs.length) submitted.push(item); else unsubmitted.push(item);
       }
       return { task, targets, submitted, unsubmitted, fileCount: files.length };
@@ -359,12 +359,12 @@ export function createStore(db) {
     },
 
     /* ---------------- 通知任务（outbox） ---------------- */
-    createNotifyJob({ classId, taskId = null, channel = 'wechat', token, baseUrl = '', groupName = '', message = '', targets = [], createdBy = null, createdByName = '' }) {
+    createNotifyJob({ classId, taskId = null, channel = 'wechat', kind = 'remind', token, baseUrl = '', groupName = '', subject = '', message = '', targets = [], createdBy = null, createdByName = '' }) {
       const t = now();
       const r = db.prepare(
-        `INSERT INTO notify_jobs (class_id, task_id, channel, status, token, base_url, group_name, message, targets, created_by, created_by_name, created_at, confirmed_at)
-         VALUES (?,?,?, 'queued', ?,?,?,?,?,?,?,?,?)`
-      ).run(classId, taskId, channel, token, baseUrl, groupName, message, JSON.stringify(targets), createdBy, createdByName, t, t);
+        `INSERT INTO notify_jobs (class_id, task_id, channel, kind, subject, status, token, base_url, group_name, message, targets, created_by, created_by_name, created_at, confirmed_at)
+         VALUES (?,?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?)`
+      ).run(classId, taskId, channel, kind, subject, token, baseUrl, groupName, message, JSON.stringify(targets), createdBy, createdByName, t, t);
       return Number(r.lastInsertRowid);
     },
     getNotifyJob(classId, id) {

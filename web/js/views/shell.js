@@ -1,5 +1,6 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime } from '../ui.js';
+import { h, mount, toast, fmtTime, openModal } from '../ui.js';
+import { openJobCreated } from '../notify-ui.js';
 import { renderCollect } from './collect.js';
 
 const TABS = [
@@ -31,7 +32,8 @@ const ACTION_LABELS = {
   'collect.task.delete': '删除收集任务',
   'collect.file.delete': '删除提交文件',
   'class.settings': '更新通知设置',
-  'notify.create': '发起微信提醒',
+  'notify.create': '发起提醒（微信 / 邮箱）',
+  'class.testMail': '发送测试邮件',
   'notify.cancel': '取消通知任务',
   'notify.claim': 'WorkBuddy 拉取通知',
   'notify.receipt': 'WorkBuddy 写回回执',
@@ -266,7 +268,7 @@ function renderSettings(el, { me, cls }) {
   /* -------- 通知设置 -------- */
   const settings = (cls && cls.settings) || {};
   const inGroup = h('input', { type: 'text', value: settings.wechatGroup || '', placeholder: '例如：专硕 4 班班级群', maxlength: '60' });
-  const inMail = h('input', { type: 'text', value: settings.notifyEmail || '', placeholder: '留空则只在应用内提醒（选填）', maxlength: '120', autocomplete: 'off' });
+  const inMail = h('input', { type: 'text', value: settings.notifyEmail || '', placeholder: '你的邮箱，用于接收测试邮件 / 系统提醒（选填）', maxlength: '120', autocomplete: 'off' });
   const saveNotify = h('button', { class: 'btn btn-primary', type: 'button' }, '保存通知设置');
   saveNotify.addEventListener('click', async () => {
     saveNotify.disabled = true;
@@ -286,19 +288,60 @@ function renderSettings(el, { me, cls }) {
     }
   });
 
+  const testMailBtn = h('button', { class: 'btn btn-ghost', type: 'button' }, '发送测试邮件');
+  const testMailStatus = h('div', { class: 'hint' });
+  let testPoll = null;
+  async function refreshTestStatus() {
+    try {
+      const { jobs } = await api('/api/notify/jobs');
+      const j = jobs.find((x) => x.channel === 'email' && x.kind === 'test');
+      if (!j) return;
+      const label = { queued: '等待本机 WorkBuddy 执行…', sent: '已发送', partial: '部分成功', failed: '发送失败', cancelled: '已取消' }[j.status] || j.status;
+      const r = j.receipt || {};
+      testMailStatus.textContent = `最近一次测试邮件（${fmtTime(j.createdAt)} → ${j.groupName}）：${label}${r.detail ? ` · ${r.detail}` : ''}`;
+      if (testPoll) clearTimeout(testPoll);
+      if (j.status === 'queued' && testMailStatus.isConnected) testPoll = setTimeout(refreshTestStatus, 4000);
+    } catch { /* 忽略轮询失败 */ }
+  }
+  testMailBtn.addEventListener('click', async () => {
+    if (!inMail.value.trim()) return toast('请先填写通知邮箱', 'err');
+    testMailBtn.disabled = true;
+    saveNotify.disabled = true;
+    try {
+      const saved = await api('/api/class/settings', {
+        method: 'PATCH',
+        body: { wechatGroup: inGroup.value.trim(), notifyEmail: inMail.value.trim() },
+      });
+      cls.settings = saved.settings;
+      inGroup.value = saved.settings.wechatGroup;
+      inMail.value = saved.settings.notifyEmail;
+      const res = await api('/api/class/test-mail', { method: 'POST', body: {} });
+      openModal((body, close) => openJobCreated(body, close, res.job, true));
+      refreshTestStatus();
+    } catch (e) {
+      toast(e.message || '发送测试邮件失败', 'err');
+    } finally {
+      testMailBtn.disabled = false;
+      saveNotify.disabled = false;
+    }
+  });
+  refreshTestStatus();
+
   mount(el,
     h('div', { class: 'panel' },
       h('h2', { text: '通知设置' }),
-      h('p', { class: 'desc', text: '「一键提醒未交」会用这里的群名和「确认弹窗」里的正文，由本机 WorkBuddy 打开微信电脑版发送。群名必须和微信里显示的完全一致，否则 WorkBuddy 会停下来报告找不到群。' }),
+      h('p', { class: 'desc', text: '「一键提醒未交」默认用这里的群名和「确认弹窗」里的正文，由本机 WorkBuddy 打开微信电脑版发送；在确认弹窗里把发送渠道切成「邮箱」时，改用 WorkBuddy AI 邮箱发到同学名单里的邮箱（BCC 密送）。群名必须和微信里显示的完全一致，否则 WorkBuddy 会停下来报告找不到群。' }),
       h('div', { class: 'field' },
         h('label', { text: '班级微信群名称（完整群名，含人数前的名字即可；不要填「(36)」）' }),
         inGroup
       ),
       h('div', { class: 'field' },
-        h('label', { text: '班长通知邮箱（后续邮箱通知、树洞提醒用，选填）' }),
+        h('label', { text: '通知邮箱（接收测试邮件、系统提醒，选填）' }),
         inMail
       ),
-      saveNotify
+      h('div', { class: 'action-row' }, saveNotify, testMailBtn),
+      testMailStatus,
+      h('div', { class: 'hint', text: '「发送测试邮件」会用本机 WorkBuddy 的 AI 邮箱（WorkBuddy AI 邮箱 / Agent Mail）发到上面的通知邮箱；点击后会生成一条测试通知任务并弹出确认弹窗，按弹窗提示让本机 WorkBuddy 执行即可。提醒未交同学时，在「一键提醒未交」弹窗里把发送渠道切成「邮箱」就会逐人发到名单里的同学邮箱（BCC 密送，一封邮件）。' })
     ),
     h('div', { class: 'panel' },
       h('h2', { text: '班级信息' }),

@@ -5,7 +5,7 @@ import { HttpError, fail, readJson, readBinary, parseCookies, serializeCookie, s
 import { hashPassword, verifyPassword, passwordProblem, newSessionToken, sha256Hex, signValue, verifyValue } from './security.js';
 import { parseRosterText } from './roster.js';
 import { buildZip, safeName } from './zip.js';
-import { defaultMessage, studentLink, mapNotifyJob, platformInfo } from './notify.js';
+import { defaultMessage, emailSubject, testEmailSubject, testEmailMessage, mailFooter, studentLink, mapNotifyJob, platformInfo } from './notify.js';
 
 const COOKIE_NAME = 'cc_session';
 const STUDENT_COOKIE = 'cc_stu';
@@ -415,6 +415,26 @@ export function createApi({ store, config, limiters, version }) {
       return { ok: true, settings };
     },
 
+    /* ---------- 发送测试邮件（WorkBuddy AI 邮箱，发给设置里的通知邮箱） ---------- */
+    'POST /api/class/test-mail': async (ctx) => {
+      const u = requireUser(ctx);
+      const cls = store.getClass(u.classId);
+      const settings = store.getClassSettings(u.classId);
+      const to = settings.notifyEmail;
+      if (!to) fail(400, '请先在「通知设置」填写并保存通知邮箱');
+      const baseUrl = appBase(ctx);
+      const jobId = store.createNotifyJob({
+        classId: u.classId, taskId: null, channel: 'email', kind: 'test', token: newSessionToken(),
+        baseUrl, groupName: to, subject: testEmailSubject(cls),
+        message: testEmailMessage({ cls, baseUrl }),
+        targets: [{ rosterId: null, name: '通知邮箱', email: to }],
+        createdBy: u.id, createdByName: u.displayName,
+      });
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'class.testMail', `发送测试邮件到 ${to}`);
+      const job = store.getNotifyJob(u.classId, jobId);
+      return { ok: true, job: mapNotifyJob(job, { includePrompt: true, baseUrl, root: config.root }) };
+    },
+
     /* ================= 文档在线收集 · 管理员 ================= */
 
     'GET /api/collect/tasks': async (ctx) => {
@@ -551,7 +571,7 @@ export function createApi({ store, config, limiters, version }) {
         groupName: settings.wechatGroup || '',
         message: defaultMessage({ cls, task, baseUrl }),
         studentLink: studentLink(baseUrl, cls),
-        targets: d.unsubmitted.map((s) => ({ rosterId: s.rosterId, name: s.name, studentNo: s.studentNo || '' })),
+        targets: d.unsubmitted.map((s) => ({ rosterId: s.rosterId, name: s.name, studentNo: s.studentNo || '', email: s.email || '' })),
       };
     },
 
@@ -560,9 +580,7 @@ export function createApi({ store, config, limiters, version }) {
       const task = adminTask(ctx, u.classId);
       const b = ctx.body || {};
       const channel = String(b.channel || 'wechat');
-      if (channel !== 'wechat') fail(400, '目前只支持微信群通知');
-      const groupName = str(b.groupName, 60);
-      if (!groupName) fail(400, '请填写班级微信群名称（可在「设置」里保存默认群名）');
+      if (!['wechat', 'email'].includes(channel)) fail(400, '目前只支持微信群或邮箱通知');
       const message = str(b.message, 800);
       if (!message) fail(400, '提醒正文不能为空');
       const d = store.getCollectTaskDetail(u.classId, task.id);
@@ -575,14 +593,27 @@ export function createApi({ store, config, limiters, version }) {
       for (const id of targetIds) {
         const s = unsub.get(id);
         if (!s) fail(400, '只能提醒这个任务里还没交的同学（名单可能刚变化，请刷新页面重试）');
-        targets.push({ rosterId: s.rosterId, name: s.name, studentNo: s.studentNo || '' });
+        targets.push({ rosterId: s.rosterId, name: s.name, studentNo: s.studentNo || '', email: s.email || '' });
+      }
+      let groupName = '';
+      let subject = '';
+      if (channel === 'wechat') {
+        groupName = str(b.groupName, 60);
+        if (!groupName) fail(400, '请填写班级微信群名称（可在「设置」里保存默认群名）');
+      } else {
+        const missing = targets.filter((t) => !t.email);
+        if (missing.length) fail(400, `这些同学没有邮箱，请先到「班级名单」补全：${missing.map((t) => t.name).join('、')}`);
+        subject = str(emailSubject({ cls: store.getClass(u.classId), task }), 200);
       }
       const baseUrl = appBase(ctx);
       const jobId = store.createNotifyJob({
-        classId: u.classId, taskId: task.id, channel, token: newSessionToken(),
-        baseUrl, groupName, message, targets, createdBy: u.id, createdByName: u.displayName,
+        classId: u.classId, taskId: task.id, channel, kind: 'remind', token: newSessionToken(),
+        baseUrl, groupName, subject, message, targets, createdBy: u.id, createdByName: u.displayName,
       });
-      store.audit(u.classId, { id: u.id, name: u.displayName }, 'notify.create', `发起微信群提醒：「${task.title}」未交 ${targets.length} 人（群：${groupName}）`);
+      const auditDetail = channel === 'email'
+        ? `发起邮箱提醒：「${task.title}」未交 ${targets.length} 人`
+        : `发起微信群提醒：「${task.title}」未交 ${targets.length} 人（群：${groupName}）`;
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'notify.create', auditDetail);
       const job = store.getNotifyJob(u.classId, jobId);
       return { ok: true, job: mapNotifyJob(job, { includePrompt: true, baseUrl, root: config.root }) };
     },
@@ -624,9 +655,12 @@ export function createApi({ store, config, limiters, version }) {
       const pinfo = platformInfo(config.root, job.channel);
       let targets = [];
       try { targets = JSON.parse(job.targets || '[]'); } catch { targets = []; }
+      const claimDetail = job.channel === 'email'
+        ? `执行器拉取通知 #${job.id}（邮箱，${targets.length} 人）`
+        : `执行器拉取通知 #${job.id}（${job.group_name}，${targets.length} 人）`;
       if (job.status === 'queued') {
         store.bumpNotifyAttempts(job.id);
-        store.audit(job.class_id, { name: 'WorkBuddy（本机助手）' }, 'notify.claim', `执行器拉取通知 #${job.id}（${job.group_name}，${targets.length} 人）`);
+        store.audit(job.class_id, { name: 'WorkBuddy（本机助手）' }, 'notify.claim', claimDetail);
       }
       return {
         ok: true,
@@ -635,8 +669,11 @@ export function createApi({ store, config, limiters, version }) {
           status: job.status,
           alreadyHandled: job.status !== 'queued',
           channel: job.channel,
+          kind: job.kind || 'remind',
+          subject: job.subject || '',
           groupName: job.group_name,
           message: job.message,
+          footer: job.channel === 'email' && cls ? mailFooter(cls) : '',
           targets,
           taskTitle: (() => { const t = job.task_id ? store.getCollectTask(job.class_id, job.task_id) : null; return t ? t.title : ''; })(),
           className: cls ? cls.name : '',

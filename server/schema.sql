@@ -109,7 +109,9 @@ CREATE TABLE IF NOT EXISTS notify_jobs (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   class_id        INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
   task_id         INTEGER,
-  channel         TEXT NOT NULL DEFAULT 'wechat',
+  channel         TEXT NOT NULL DEFAULT 'wechat',  -- wechat | email
+  kind            TEXT NOT NULL DEFAULT 'remind',   -- remind（未交提醒）| test（测试邮件）
+  subject         TEXT NOT NULL DEFAULT '',          -- 邮件主题（邮箱通道用）
   status          TEXT NOT NULL DEFAULT 'queued',   -- queued | sent | partial | failed | cancelled
   token           TEXT NOT NULL UNIQUE,
   base_url        TEXT NOT NULL DEFAULT '',

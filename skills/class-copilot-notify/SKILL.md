@@ -1,6 +1,6 @@
 ---
 name: class-copilot-notify
-description: 执行 Class Copilot 班级工作台发出的通知任务（微信用语：打开班级微信群真实 @ 未交同学并发送提醒）。当用户提示里出现「[Class Copilot 通知任务]」、`/api/notify/job/<token>` 或任务令牌时触发。
+description: 执行 Class Copilot 班级工作台发出的通知任务：微信用语时打开班级微信群真实 @ 未交同学并发送提醒；邮箱任务用 WorkBuddy AI 邮箱（Agent Mail）给未交同学发未交提醒，或发送测试邮件。当用户提示里出现「[Class Copilot 通知任务]」、`/api/notify/job/<token>` 或任务令牌时触发。
 ---
 
 # Class Copilot 通知任务执行器
@@ -9,51 +9,78 @@ description: 执行 Class Copilot 班级工作台发出的通知任务（微信�
 
 ## 省时省 token（和下面的硬规则一起执行）
 
-- **只读两份文档**：本文件 + 任务里 `referencePath` 指向的那一份。不读其它技能或参考文档，不联网搜索，不加载通用桌面控制教程。
-- **少截图、截小图**：只截微信窗口区域并缩到宽 ≤ 1100 px（Windows 用技能自带的 `scripts\win-shot.ps1`，macOS 用 `scripts/mac-shot.sh`，或等价裁剪 + 缩放），不截全屏。能用命令输出、剪贴板或控件文本确认的就不截图。
+- **只读两份文档**：本文件 + 任务里 `referencePath` 指向的那一份（微信按平台是 `wechat-windows.md` / `wechat-mac.md`，邮箱是 `mail.md`）。不读其它技能或参考文档，不联网搜索，不加载通用桌面控制教程。
+- **邮箱任务不需要截图、键鼠或 PowerShell**：按 `mail.md` 调邮箱工具发信即可。
+- **微信任务少截图、截小图**：只截微信窗口区域并缩到宽 ≤ 1100 px（Windows 用技能自带的 `scripts\win-shot.ps1`，macOS 用 `scripts/mac-shot.sh`，或等价裁剪 + 缩放），不截全屏。能用命令输出、剪贴板或控件文本确认的就不截图。
 - **只在检查点停**：进群核对群名 1 张、正文和 @ 全部填完 1 张、发出后确认气泡 1 张；不要每一步都「看一眼 → 动一下」。@ 选人时看候选弹窗的裁剪图即可。
 - **合并动作**：能一条命令连续做完的（激活微信 → 搜索 → 粘贴 → 进群）就一条命令做完再核对，减少来回轮次。
 - **不汇报中间过程、不复述文档**：执行完一次性汇报。
-- **硬停条件一旦命中立刻停**（找不到群、没有唯一候选、要求验证）：不要为了「再确认一下」反复搜索或反复截图，直接写回 `failed` / `partial`。
+- **硬停条件一旦命中立刻停**（找不到群、没有唯一候选、收件人邮箱缺失、工具无权限/配额不足、要求验证）：不要为了「再确认一下」反复搜索或反复截图、不要换通道硬发，直接写回 `failed` / `partial`。
 
 ## 执行步骤
 
 1. **拉取任务**（不要打印完整令牌到截图里）
    - `GET <服务地址>/api/notify/job/<token>`
-   - 返回 `job`：`status`、`channel`、`groupName`、`message`、`targets: [{rosterId,name,studentNo}]`、`className`、`taskTitle`、`studentLink`、`skillDir`、`skillPath`、`referencePath`、`platform`。
+   - 返回 `job`：`status`、`channel`（`wechat` / `email`）、`kind`（`remind` 未交提醒 / `test` 测试邮件）、`subject`（邮件主题）、`groupName`、`message`、`footer`、`targets: [{rosterId,name,studentNo,email}]`、`className`、`school`、`taskTitle`、`studentLink`、`skillDir`、`skillPath`、`referencePath`、`platform`。
    - 若请求返回 404 / 410，或 `job.status !== 'queued'`、`job.alreadyHandled === true`：**不要发送**，结束并告诉用户「这条通知已处理过或已取消」。
 2. **读参考文档（只读这一份）**
-   - 直接读 `job.referencePath`：微信群按本机平台给出（Windows / macOS 各一份），邮箱是 `references/mail.md`。
-   - `channel: email` 当前版本页面未开放，按文档写回 `failed`（detail：「当前版本未启用邮箱通知」）。
-3. **发送前三条硬规则（宁可停下，不可猜）**
-   - **群名逐字一致**：只接受显示名去掉末尾 `(数字)` 人数后缀后与 `job.groupName` 完全相同的群。先看左侧会话列表，可见列表里没有再搜；搜索结果里没有逐字一致的群聊就**直接写回 `failed`**，不要换关键词反复搜。找不到群、或存在多个同名群 → **不发送**，写回 `failed`，detail 写明原因（例如「没找到群名完全一致的群：xxx」）。**不许新建群、不许改发私聊替代。**
-   - **目标逐个可确认**：`targets` 里每个人在选人弹窗或群成员里必须能唯一确认。某人找不到、或出现多个同名候选 → 该人记为 `failed`（reason 写清楚），**绝不盲选**；如果一个人都无法确认 → 整条 `failed`，不发任何消息。
-   - **不改内容、不发额外对象**：正文只用 `job.message` 原文；除下面的真实 @ 编排与末尾 WorkBuddy 戳之外不改一个字，不 @、不私聊 `targets` 以外的人。
-4. **编排正文（微信）**
-   - 先逐个插入**真实 @**（走选人弹窗，具体操作见对应平台参考文档），再粘贴 `job.message` 原文；最后另起一行加戳「（本条通知由 WorkBuddy 自动发送）」。
-   - `job.message` 里若本身带有 `@` 字符，随正文一起粘贴，不要触发选人弹窗。
-5. **发送并核对**
-   - 发送前截图核对：群名、输入框内容（@ 名单 + 正文，无漏字）。
-   - 点「发送」按钮（回车可能不触发），发完截图确认绿色气泡出现。
-   - 截图用窗口裁剪 + 缩小（宽 ≤ 1100 px），存放目录：Windows `%TEMP%\class-copilot-notify\`；macOS `/tmp/class-copilot-notify/`（先 `mkdir -p`）。
-6. **写回回执**（必须做）
-   - `POST <服务地址>/api/notify/job/<token>/receipt`，`Content-Type: application/json`：
+   - 直接读 `job.referencePath`（微信按本机平台给出 Windows / macOS 各一份；邮箱是 `references/mail.md`）。
+3. **按渠道分流**
+   - `channel: wechat` → 按下面的「微信群通道」执行（细节在 `job.referencePath`）。
+   - `channel: email` → 按下面的「邮箱通道」执行（操作细节全在 `references/mail.md`）。
 
-   ```json
-   {
-     "status": "sent | partial | failed",
-     "detail": "一句话结果说明",
-     "sent": ["张三", "李四"],
-     "failed": [{ "name": "王五", "reason": "群成员里没找到这个人" }]
-   }
-   ```
+## 邮箱通道（channel=email）
 
-   - Windows 下中文 JSON 内联在命令行容易乱码：把 JSON 用 UTF-8 写进临时文件，再 `curl.exe -s -X POST "<url>" -H "Content-Type: application/json" --data-binary "@<文件>"`。
+> 细节、工具调用和参数以 `references/mail.md` 为准，这里只列不可违反的底线。
 
-   - 全部目标都 @ 到并发出 → `sent`；部分发出/有人未确认 → `partial`；一条都没发 → `failed`。
-   - 回执接口返回 409：说明这条任务已经写回过或已取消，**不要再发一次**，直接汇报。
-   - 写回失败（服务连不上）→ 在对话里把回执 JSON 原样贴给用户，让他手动重试。
-7. **汇报给用户**：发到哪个群、@ 了谁、什么时间、回执状态、截图路径；有失败项逐条说明原因。
+- **只发一封邮件**：`kind=remind` 用一封邮件、收件人全部放在 **BCC 密送**；`kind=test` 只发给 `targets[0].email` 一个人。不拆成多封、不加收件人、不加抄送。
+- **收件人只能来自 `job.targets`**：每人必须有合法邮箱，否则不发送，写回 `failed`。绝不把同学邮箱放进 To / Cc 让彼此看见。
+- **内容逐字照用**：主题 = `job.subject` 原文；正文 = `job.message` 原文，空一行后追加 `job.footer` 原文。不改一个字，不加称呼、不添附件、不加入未在任务里的信息。
+- **用本机 WorkBuddy 的 AI 邮箱（Agent Mail 连接器）发**：不换别的发件方式、不登录第三方邮箱、不写 SMTP。若连接器不可用或未授权 → `failed`（detail 写明原因）。
+- **确认**：页面确认已表达发送决定；若发信工具本身仍弹出确认卡片，按工具提示点一次确认即可，不要回聊天里再问一遍。用户拒绝或工具报权限/配额错误 → `failed` 并写明，不绕过、不重试换通道。
+- **写回回执**：同上文回执格式；`sent` 填已发到的同学姓名，`failed` 逐人写原因。detail 说明用了 WorkBuddy AI 邮箱、BCC 群发人数（或测试邮件收件人）。
+
+## 微信群通道（channel=wechat）
+
+### 发送前三条硬规则（宁可停下，不可猜）
+
+- **群名逐字一致**：只接受显示名去掉末尾 `(数字)` 人数后缀后与 `job.groupName` 完全相同的群。先看左侧会话列表，可见列表里没有再搜；搜索结果里没有逐字一致的群聊就**直接写回 `failed`**，不要换关键词反复搜。找不到群、或存在多个同名群 → **不发送**，写回 `failed`，detail 写明原因（例如「没找到群名完全一致的群：xxx」）。**不许新建群、不许改发私聊替代。**
+- **目标逐个可确认**：`targets` 里每个人在选人弹窗或群成员里必须能唯一确认。某人找不到、或出现多个同名候选 → 该人记为 `failed`（reason 写清楚），**绝不盲选**；如果一个人都无法确认 → 整条 `failed`，不发任何消息。
+- **不改内容、不发额外对象**：正文只用 `job.message` 原文；除下面的真实 @ 编排与末尾 WorkBuddy 戳之外不改一个字，不 @、不私聊 `targets` 以外的人。
+
+### 编排正文
+
+- 先逐个插入**真实 @**（走选人弹窗，具体操作见对应平台参考文档），再粘贴 `job.message` 原文；最后另起一行加戳「（本条通知由 WorkBuddy 自动发送）」。
+- `job.message` 里若本身带有 `@` 字符，随正文一起粘贴，不要触发选人弹窗。
+
+### 发送并核对
+
+- 发送前截图核对：群名、输入框内容（@ 名单 + 正文，无漏字）。
+- 点「发送」按钮（回车可能不触发），发完截图确认绿色气泡出现。
+- 截图用窗口裁剪 + 缩小（宽 ≤ 1100 px），存放目录：Windows `%TEMP%\class-copilot-notify\`；macOS `/tmp/class-copilot-notify/`（先 `mkdir -p`）。
+
+## 写回回执（必须做）
+
+- `POST <服务地址>/api/notify/job/<token>/receipt`，`Content-Type: application/json`：
+
+  ```json
+  {
+    "status": "sent | partial | failed",
+    "detail": "一句话结果说明",
+    "sent": ["张三", "李四"],
+    "failed": [{ "name": "王五", "reason": "群成员里没找到这个人" }]
+  }
+  ```
+
+- Windows 下中文 JSON 内联在命令行容易乱码：把 JSON 用 UTF-8 写进临时文件，再 `curl.exe -s -X POST "<url>" -H "Content-Type: application/json" --data-binary "@<文件>"`。
+
+- 全部目标都发到 → `sent`；部分发到/有人未确认 → `partial`；一条都没发 → `failed`。
+- 回执接口返回 409：说明这条任务已经写回过或已取消，**不要再发一次**，直接汇报。
+- 写回失败（服务连不上）→ 在对话里把回执 JSON 原样贴给用户，让他手动重试。
+
+## 汇报给用户
+
+说清：发到哪个群 / 哪个邮箱（收件人数、是否 BCC）、发了谁、什么时间、回执状态、截图路径（邮箱任务无截图）；有失败项逐条说明原因，不编造、不把没发的人写进 `sent`。
 
 ## 异常即停
 
@@ -62,6 +89,7 @@ description: 执行 Class Copilot 班级工作台发出的通知任务（微信�
 - 微信未登录、窗口状态异常、找不到「发送」按钮、发出去的是错群或错人
 - 扫码/安全验证/风控提示
 - 同名候选无法唯一判断
+- 邮箱连接器未连接/未授权、配额不足、收件人邮箱缺失或不合法、发信工具报错
 - 本轮已经重试超过 1 次仍失败
 
 不要为了「发成功」而跳过核对、编造回执，或把没发的人的姓名写进 `sent`。
