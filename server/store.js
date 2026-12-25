@@ -803,6 +803,60 @@ export function createStore(db) {
       return Number(db.prepare('DELETE FROM confirm_campaigns WHERE class_id = ? AND id = ?').run(classId, id).changes);
     },
 
+    /* ---------------- 匿名树洞 ---------------- */
+    createTreeholePost(classId, { content, share = false, nick = '' }) {
+      const t = now();
+      const r = db.prepare(
+        'INSERT INTO treehole_posts (class_id, content, status, note, share, nick, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)'
+      ).run(classId, content, 'unread', '', share ? 1 : 0, share ? String(nick || '') : '', t, t);
+      return Number(r.lastInsertRowid);
+    },
+    _treeholeRow(r) {
+      return r ? {
+        id: r.id, content: r.content, status: r.status, note: r.note, share: !!r.share, nick: r.nick || '',
+        createdAt: r.createdAt, updatedAt: r.updatedAt,
+      } : null;
+    },
+    getTreeholePost(classId, id) {
+      return store._treeholeRow(db.prepare(
+        'SELECT id, content, status, note, share, nick, created_at AS createdAt, updated_at AS updatedAt FROM treehole_posts WHERE class_id = ? AND id = ?'
+      ).get(classId, id));
+    },
+    listTreeholePosts(classId) {
+      return db.prepare(
+        'SELECT id, content, status, note, share, nick, created_at AS createdAt, updated_at AS updatedAt FROM treehole_posts WHERE class_id = ? ORDER BY id DESC'
+      ).all(classId).map((r) => store._treeholeRow(r));
+    },
+    listTreeholeWall(classId, limit = 200) {
+      return db.prepare(
+        'SELECT id, content, nick, created_at AS createdAt FROM treehole_posts WHERE class_id = ? AND share = 1 ORDER BY id DESC LIMIT ?'
+      ).all(classId, Number(limit)).map((r) => ({ id: r.id, content: r.content, nick: r.nick || '', createdAt: r.createdAt }));
+    },
+    treeholeWallNicks(classId) {
+      return new Set(db.prepare("SELECT nick FROM treehole_posts WHERE class_id = ? AND share = 1 AND nick <> ''").all(classId).map((r) => r.nick));
+    },
+    updateTreeholePost(classId, id, { status, note } = {}) {
+      const sets = [];
+      const vals = [];
+      if (status !== undefined) { sets.push('status = ?'); vals.push(status); }
+      if (note !== undefined) { sets.push('note = ?'); vals.push(note); }
+      if (!sets.length) return 0;
+      sets.push('updated_at = ?'); vals.push(now());
+      return Number(db.prepare(`UPDATE treehole_posts SET ${sets.join(', ')} WHERE class_id = ? AND id = ?`).run(...vals, classId, id).changes);
+    },
+    deleteTreeholePost(classId, id) {
+      return Number(db.prepare('DELETE FROM treehole_posts WHERE class_id = ? AND id = ?').run(classId, id).changes);
+    },
+    treeholeCounts(classId) {
+      const rows = db.prepare('SELECT status, COUNT(*) AS c FROM treehole_posts WHERE class_id = ? GROUP BY status').all(classId);
+      const out = { unread: 0, read: 0, done: 0, total: 0 };
+      for (const r of rows) {
+        if (r.status === 'unread' || r.status === 'read' || r.status === 'done') out[r.status] = Number(r.c);
+        out.total += Number(r.c);
+      }
+      return out;
+    },
+
     /* ---------------- 审计日志 ---------------- */
     audit(classId, actor, action, detail = '') {
       db.prepare(

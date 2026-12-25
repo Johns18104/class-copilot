@@ -4,13 +4,14 @@ import { openJobCreated } from '../notify-ui.js';
 import { renderCollect } from './collect.js';
 import { renderMaterial } from './material.js';
 import { renderMail } from './mail.js';
+import { renderTreehole } from './treehole.js';
 
 const TABS = [
   { id: 'overview', label: '总览' },
   { id: 'collect', label: '文档收集' },
   { id: 'material', label: '纸质材料收发统计' },
   { id: 'mail', label: '邮件通知' },
-  { id: 'treehole', label: '匿名树洞', soon: true },
+  { id: 'treehole', label: '匿名树洞' },
   { id: 'namecheck', label: '名单核查', soon: true },
   { id: 'roster', label: '班级名单' },
   { id: 'audit', label: '操作日志' },
@@ -18,7 +19,6 @@ const TABS = [
 ];
 
 const SOON_DESC = {
-  treehole: '同学匿名提建议，自动通知班长，可选展示班级墙。',
   namecheck: '截图、文本或 Excel 识别人名，对照名单看谁没交。',
 };
 
@@ -59,6 +59,10 @@ const ACTION_LABELS = {
   'mail.send.cancel': '取消邮件发送',
   'mail.send.resend': '补发未收到的邮件',
   'mail.feedback': '同学提交信息确认',
+  'treehole.post': '匿名树洞 · 同学匿名投递',
+  'treehole.update': '处理匿名树洞（状态 / 备注）',
+  'treehole.delete': '删除匿名树洞',
+  'treehole.notify': '匿名树洞 · 新来信邮件提醒',
 };
 
 export function normalizeTab(tab) {
@@ -71,9 +75,13 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
   const classLine = [cls.school, cls.college, cls.grade, cls.name].filter(Boolean).join(' · ') || '班级';
   const content = h('div', { class: 'content' });
 
+  const treeholeBadge = h('span', { class: 'nav-badge hidden' });
   const navItems = TABS.map((t) => {
     if (t.soon) {
       return h('span', { class: 'nav-item soon' }, h('span', { text: t.label }), h('span', { class: 'tag', text: '即将上线' }));
+    }
+    if (t.id === 'treehole') {
+      return h('a', { class: t.id === tab ? 'nav-item active' : 'nav-item', href: `#/${t.id}` }, h('span', { text: t.label }), treeholeBadge);
     }
     return h('a', { class: t.id === tab ? 'nav-item active' : 'nav-item', href: `#/${t.id}` }, t.label);
   });
@@ -111,10 +119,29 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
   else if (tab === 'collect') renderCollect(content, { cls, sub });
   else if (tab === 'material') renderMaterial(content, { cls, sub });
   else if (tab === 'mail') renderMail(content, { cls });
+  else if (tab === 'treehole') renderTreehole(content, { cls });
   else if (tab === 'roster') renderRoster(content);
   else if (tab === 'audit') renderAudit(content);
   else if (tab === 'settings') renderSettings(content, { me, cls });
   else renderOverview(content, { me, cls });
+
+  refreshTreeholeBadge(treeholeBadge);
+}
+
+/** 侧栏「匿名树洞」未读数角标：挂载后拉一次，之后每 30 秒刷新；侧栏被换掉后自动停止 */
+function refreshTreeholeBadge(badge) {
+  let timer = null;
+  async function tick() {
+    if (!badge.isConnected) { if (timer) clearInterval(timer); return; }
+    try {
+      const res = await api('/api/treehole/summary');
+      const unread = (res.counts && res.counts.unread) || 0;
+      badge.textContent = unread > 99 ? '99+' : String(unread);
+      badge.classList.toggle('hidden', unread <= 0);
+    } catch { /* 未登录或网络抖动时静默 */ }
+  }
+  tick();
+  timer = setInterval(tick, 30000);
 }
 
 /* ---------------- 总览 ---------------- */
@@ -127,10 +154,11 @@ async function renderOverview(el, { me, cls }) {
 
   try {
     const data = await api('/api/overview');
-    const stats = h('div', { class: 'stats' },
+    const stats = h('div', { class: 'stats stats-5' },
       statCard(data.stats.rosterCount, '班级名单人数'),
       statCard(data.stats.openTasks || 0, '进行中的收集任务'),
       statCard(data.stats.fileCount || 0, '已收到的文件'),
+      statCard(data.stats.treeholeUnread || 0, '未读匿名树洞'),
       statCard(data.stats.auditCount, '操作记录条数')
     );
 
@@ -153,8 +181,8 @@ async function renderOverview(el, { me, cls }) {
 
     const roadmap = h('div', { class: 'panel' },
       h('h2', { text: '接下来上线的模块' }),
-      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计、邮件通知已经上线；其余业务模块会按里程碑陆续接进来。' }),
-      h('div', { class: 'soon-box' }, '匿名树洞 · 名单核查')
+      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计、邮件通知、匿名树洞已经上线；其余业务模块会按里程碑陆续接进来。' }),
+      h('div', { class: 'soon-box' }, '名单核查')
     );
 
     mount(el, header, stats, roadmap, recent);
@@ -360,7 +388,7 @@ function renderSettings(el, { me, cls }) {
         inGroup
       ),
       h('div', { class: 'field' },
-        h('label', { text: '通知邮箱（接收测试邮件、系统提醒，选填）' }),
+        h('label', { text: '通知邮箱（接收测试邮件、匿名树洞新来信提醒，选填）' }),
         inMail
       ),
       h('div', { class: 'action-row' }, saveNotify, testMailBtn),

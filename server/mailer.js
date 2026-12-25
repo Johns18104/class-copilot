@@ -9,6 +9,7 @@ import { SmtpConnection, verifyAccount } from './smtp.js';
 import {
   noticeEmailHtml, confirmEmailHtml, confirmRemindEmailHtml, confirmPlainBody, confirmRemindPlainBody,
 } from './mail.js';
+import { treeholeMailHtmlFromPlain } from './treehole.js';
 
 const numEnv = (name, fallback) => {
   const n = Number(process.env[name]);
@@ -46,6 +47,8 @@ export function createMailer({ store, config }) {
 
   function buildItemHtml(send, item, { cls, campaign, recs }) {
     if (send.kind === 'notice') return noticeEmailHtml({ cls, bodyText: send.body });
+    // 树洞提醒：沿用旧版树洞邮件版式（灰底留言框 + 上墙状态 / 昵称），从留档纯文本还原
+    if (send.kind === 'treehole') return treeholeMailHtmlFromPlain(send.body);
     if (!campaign) throw new Error('确认任务不存在或已删除');
     const rc = recipientFor(item, recs);
     if (!rc) throw new Error('找不到这位同学的确认记录');

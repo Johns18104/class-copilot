@@ -6,31 +6,32 @@
 
 | kind | 场景 | 发法 |
 | --- | --- | --- |
-| `mail_notice` / `mail_confirm` / `mail_confirm_remind` | 班级工作台「邮件通知」页的点对点邮件：普通通知 / 信息确认（每人专属链接）/ 确认提醒 | **逐人单独一封**：每个 target 一封，收件人只有该同学本人 |
+| `mail_notice` / `mail_confirm` / `mail_confirm_remind` / `mail_treehole` | 班级工作台「邮件通知」页的点对点邮件：普通通知 / 信息确认（每人专属链接）/ 确认提醒；以及匿名树洞新来信给班长的提醒（只有 1 个 target） | **逐人单独一封**：每个 target 一封，收件人只有该 target 本人 |
 | `remind` / `test` | 收集任务的未交提醒 / 测试邮件 | **整批只发一封**：`remind` 全部收件人放 BCC，`test` 只发一个目标 |
 
 写回回执的格式和接口两种模式完全一样（见文末）。
 
 ---
 
-## 模式 A：逐人邮件（kind = mail_notice / mail_confirm / mail_confirm_remind）
+## 模式 A：逐人邮件（kind = mail_notice / mail_confirm / mail_confirm_remind / mail_treehole）
 
 ### 先看清任务
 
 - `channel: "email"`；
 - `subject`：邮件主题，**原文照用**；
 - `footer`：落款，每封正文末尾必须追加，原文照用；
-- `message`：普通通知的正文（纯文本，`mail_confirm` 时为空，由每个 target 自带 `body`）；
+- `message`：普通通知的正文（纯文本，`mail_confirm` / `mail_confirm_remind` / `mail_treehole` 时为空，由每个 target 自带 `body`）；
 - `targets: [{ rosterId, name, studentNo, email, body? }]`：**每个 target 是一封独立邮件的收件人**。
   - `email` 必须非空且格式合法（含 `@` 与域名点号）；个别同学邮箱缺失/非法 → **只把这位同学记入 `failed`（reason 写「邮箱缺失或不合法」），其余同学照常发送**；
   - `email` 全部缺失或非法 → 不发送，整条写 `failed`；
-  - `target.body` 存在（`mail_confirm` / `mail_confirm_remind`）：这封的正文以它为准；
+  - `target.body` 存在（`mail_confirm` / `mail_confirm_remind` / `mail_treehole`）：这封的正文以它为准；
+  - `mail_treehole`：只有 1 个 target（`name` 为「班长通知邮箱」），正文是给班长的树洞新留言提醒（含留言内容与是否上墙 / 水果昵称），照常按单人一封发送；这是只发给班长的私密邮件，**不要**在汇报或群聊里展开正文；
   - `target.body` 不存在（`mail_notice`）：这封的正文 = `job.message`。
 - `subject` 为空、或所有 target 既没有 `body` 也没有 `job.message` → 不发送，写回 `failed`。
 
 ### 邮件内容（每封）
 
-- `to`：`[{ "email": target.email.trim().toLowerCase(), "name": target.name }]` —— **只放这一位同学**；
+- `to`：`[{ "email": target.email.trim().toLowerCase(), "name": target.name }]` —— **只放这一位收件人**；
 - `cc`、`bcc`：**永远不传 / 传空**（每个人的专属链接只属于本人，绝不能让别人看到）；
 - `subject`：`job.subject` 原文（去掉首尾空白可以，不改字）；
 - `body`：`(target.body || job.message)` + `"\n\n"` + `job.footer`，纯文本 `body_format: "PLAIN"`；

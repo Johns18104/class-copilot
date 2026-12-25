@@ -11,7 +11,7 @@ import {
 import { mapNotifyJob } from './notify.js';
 import { newSessionToken } from './security.js';
 
-const KIND_LABEL = { notice: '普通通知', confirm: '信息确认', remind: '确认提醒' };
+const KIND_LABEL = { notice: '普通通知', confirm: '信息确认', remind: '确认提醒', treehole: '树洞提醒' };
 const CHANNEL_LABEL = { smtp: '直连 SMTP', workbuddy: 'WorkBuddy AI 邮箱' };
 const CHOICE_LABEL = { ok: '已确认', change: '需修改', '': '未回复' };
 const DEDUP_MS = 10 * 60 * 1000;
@@ -526,6 +526,9 @@ export function createMailRoutes({ store, config, mailer, requireUser, appBase }
         if (kind === 'notice') {
           jobKind = 'mail_notice';
           jobTargets = toSend.map((t) => ({ rosterId: t.rosterId, name: t.name, email: t.email }));
+        } else if (kind === 'treehole') {
+          jobKind = 'mail_treehole';
+          jobTargets = toSend.map((t) => ({ rosterId: null, name: t.name, email: t.email, body: s.body || '' }));
         } else {
           const campaign = s.campaign_id ? store.getConfirmCampaign(u.classId, s.campaign_id) : null;
           if (!campaign) fail(400, '对应的信息确认任务已被删除，无法补发');

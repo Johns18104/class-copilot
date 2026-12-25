@@ -273,3 +273,17 @@ CREATE TABLE IF NOT EXISTS confirm_responses (
   row          TEXT NOT NULL DEFAULT '[]',
   updated_at   TEXT NOT NULL
 );
+
+-- 匿名树洞：同学免登录匿名投递；不记录任何身份信息（姓名 / 学号 / IP / 设备都不落库）
+CREATE TABLE IF NOT EXISTS treehole_posts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id   INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  content    TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'unread',      -- unread（未读）| read（已读）| done（已处理）
+  note       TEXT NOT NULL DEFAULT '',            -- 班长内部备注，仅管理员可见
+  share      INTEGER NOT NULL DEFAULT 0,          -- 1 = 同学勾选了「同时展示到班级墙」
+  nick       TEXT NOT NULL DEFAULT '',            -- 上墙时的随机水果昵称（无身份信息）
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_treehole_posts_class ON treehole_posts(class_id, id);

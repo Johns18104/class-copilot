@@ -9,6 +9,7 @@ import { defaultMessage, emailSubject, testEmailSubject, testEmailMessage, mailF
 import { MATERIAL_COLORS, MATERIAL_TYPES, materialDefaultKey, materialRemindText } from './material.js';
 import { createMailer } from './mailer.js';
 import { createMailRoutes } from './mail-routes.js';
+import { createTreeholeRoutes } from './treehole-routes.js';
 
 const COOKIE_NAME = 'cc_session';
 const STUDENT_COOKIE = 'cc_stu';
@@ -292,9 +293,11 @@ export function createApi({ store, config, limiters, version }) {
 
   const mailer = createMailer({ store, config });
   const mailRoutes = createMailRoutes({ store, config, mailer, requireUser, appBase });
+  const treeholeRoutes = createTreeholeRoutes({ store, mailer, requireUser, appBase });
 
   const handlers = {
     ...mailRoutes,
+    ...treeholeRoutes,
     'GET /api/health': async () => ({ ok: true, version }),
 
     'GET /api/setup/status': async () => ({ ok: true, initialised: store.classCount() > 0 }),
@@ -423,6 +426,7 @@ export function createApi({ store, config, limiters, version }) {
           rosterCount: store.rosterCount(u.classId),
           userCount: store.countUsers(u.classId),
           auditCount: store.auditCount(u.classId),
+          treeholeUnread: store.treeholeCounts(u.classId).unread,
           ...collect,
         },
         recentAudit: store.listAudit(u.classId, 6),

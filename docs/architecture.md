@@ -29,6 +29,8 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | `server/mail.js` | 邮件通知领域逻辑：粘贴表格解析（Tab / 逗号 / 全角逗号 / 两空格以上，首行表头、第一列姓名）、字段防呆规则（`text / phone / idcard / digits / number / email / select`）与 `sanitizeFields` / `validateRow`、普通通知与信息确认 / 提醒邮件模板、落款 |
 | `server/mailer.js` | SMTP 发信队列：全局串行批次、多账号轮发（第 i 封主账号 `accounts[i % n]`，失败切其余账号重试）、长连接复用、账号失效判定、逐人结果写回；`verify()` 检测发件账号 |
 | `server/mail-routes.js` | 邮件通知路由：元数据、发件账号 CRUD / 检测、发通知、信息确认解析 / 创建 / 列表 / 详情 / 汇总 / CSV / 提醒 / 删除、发送记录 / 明细 / 补发 / 取消、同学反馈页 `GET/POST /api/fb/:token` |
+| `server/treehole.js` | 匿名树洞领域逻辑：随机「形容词 + 水果」昵称（避开已用）、内容清洗（CRLF→LF、去控制字符、trim、截断到 1000 字）与校验（≥ 2 字）、旧版提醒邮件主题 / 灰底 HTML / 纯文本留痕及由留痕还原 HTML、时间格式 |
+| `server/treehole-routes.js` | 匿名树洞路由：投递页信息、投递（蜜罐 + 同 IP 内存冷却 + 入库 + 审计 + 邮件提醒）、班级墙、管理端列表 / 未读摘要 / CSV / 状态与备注 / 删除 |
 | `server/config.js` | 读取环境变量，给出默认值 |
 
 ### 数据模型（M1）
@@ -148,7 +150,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 ### 数据模型（M4.2 · 邮件通知）
 
 - `mail_accounts` SMTP 发件账号：`class_id`、`label`（备注名）、`host`、`port`、`secure`（1 = SSL/TLS 直连 / 0 = STARTTLS）、`username`（发件邮箱）、`password`（授权码，仅本机存库、接口永不回传）、`from_name`（显示名）、`enabled`（是否参与轮发）、`sort_no`（轮发顺序）
-- `mail_sends` 发送批次：`kind`（`notice` 普通通知 / `confirm` 信息确认 / `confirm_remind` 提醒未提交）、`channel`（`smtp` / `workbuddy`）、`subject`、`body`（正文留痕 ≤ 5000 字）、`campaign_id`、`job_id`（WorkBuddy AI 邮箱回落时对应的 `notify_jobs.id`）、`total / sent / failed / skipped`、`status`（`queued / running / done / partial / failed / cancelled`）、`error`、`created_by_name`、`created_at / finished_at`
+- `mail_sends` 发送批次：`kind`（`notice` 普通通知 / `confirm` 信息确认 / `confirm_remind` 提醒未提交 / `treehole` 树洞新留言提醒）、`channel`（`smtp` / `workbuddy`）、`subject`、`body`（正文留痕 ≤ 5000 字）、`campaign_id`、`job_id`（WorkBuddy AI 邮箱回落时对应的 `notify_jobs.id`）、`total / sent / failed / skipped`、`status`（`queued / running / done / partial / failed / cancelled`）、`error`、`created_by_name`、`created_at / finished_at`
 - `mail_send_items` 逐人结果：`send_id`、`roster_id`、`name`、`email`、`status`（`pending / sent / failed / skipped`）、`via`（`smtp` 或 `workbuddy`，加上账号备注名）、`resp`（SMTP 响应或回执说明）、`error`（失败原因 / 防重复跳过说明）、`updated_at`
 - `confirm_campaigns` 信息确认事项：`class_id`、`title`、`intro`、`deadline`（自由文本）、`headers`（JSON 表头）、`fields`（JSON 字段防呆规则，第 1 列与「学号」列强制为 null）、`creator_*`、`created_at`
 - `confirm_recipients` 确认收件人：`campaign_id`、`roster_id`、`name`、`student_no`、`email`、`orig_row`（JSON 原始一行，按列序）、`token`（随机唯一，反馈链接凭据）、`send_id`（提醒 / 补发归属批次）、`created_at`
@@ -156,3 +158,33 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 - 批次 / 逐人记录的状态：`queued → running → done / partial / failed / cancelled`；防重复跳过的条目计 `skipped`，不计 `failed`；服务启动时 `recoverStalledMailSends()` 把中断在 `running` 的批次恢复为 `failed`（原因：服务重启中断），避免永远转圈
 
 ### 两条发送通道与自动切换
+
+## 匿名树洞（M4.3）
+
+复刻旧版「班级匿名树洞」的玩法：同学免登录投递、可选同步展示到班级墙，班长在管理端接收并收到邮件提醒。
+
+### 数据模型（M4.3 · 匿名树洞）
+
+- `treehole_posts` 留言：`id`、`class_id`（外键，删班级级联）、`content`（≤ 1000 字，保留换行）、`status`（`unread` 未读 / `read` 已读 / `done` 已处理，默认 `unread`）、`note`（内部备注 ≤ 500 字，仅管理端返回）、`share`（1 = 同时展示到班级墙）、`nick`（上墙时的随机水果昵称，不上墙为空）、`created_at / updated_at`
+- 表里**没有**姓名、学号、IP、UA 等任何身份字段；IP 只存在于服务进程内存里的冷却表（`班级 + IP → 上次投递时间`），重启即清空
+
+### 接口
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| GET | `/api/t/:publicId` | 免登录 | 投递页信息：班级名、学校 / 学院 / 年级、`minLen=2`、`maxLen=1000`、`cooldownSec`、`wallLimit=200`；公开编号不存在 404「这个班级的匿名树洞打不开，请确认链接是否正确」 |
+| POST | `/api/t/:publicId/posts` | 免登录 | `{content, share, website}`：蜜罐 `website` 非空 → 直接返回 `{ok:true, notified:false, share:false, nick:''}` 并丢弃（不占冷却）；否则检查同 IP 冷却（429「提交太频繁啦，休息一分钟再试试」）→ 清洗校验（< 2 字 400「想说的太少啦，多写两句吧」，> 1000 字截断）→ `share` 为真时生成水果昵称 → 入库 → 审计 → 邮件提醒；返回 `{ok, notified, share, nick}` |
+| GET | `/api/t/:publicId/wall` | 免登录 | 班级墙：最近 200 条 `share=1` 的留言，仅 `{nick, content, at}`（`at` 为日期 `YYYY-MM-DD`） |
+| GET | `/api/treehole` | 管理员 | 全部留言（新→旧）、状态计数、`meta`（通知邮箱、冷却秒数、字数上下限、班级墙条数上限） |
+| GET | `/api/treehole/summary` | 管理员 | `{counts:{unread, read, done, total}}`，侧栏未读角标每 30 秒轮询 |
+| GET | `/api/treehole/export` | 管理员 | CSV（UTF-8 BOM + CRLF；列：编号、状态、上墙、昵称、内容、内部备注、收到时间）；下载名 `匿名树洞-<班级名>.csv`（响应头 `filename*=UTF-8''` + 页面 `download` 一致） |
+| PATCH | `/api/treehole/:id` | 管理员 | 改 `status` / `note`（可只传其一；空 PATCH 400；状态非法 400；备注截断到 500 字）；写审计 `treehole.update` |
+| DELETE | `/api/treehole/:id` | 管理员 | 删除留言（班级墙同步消失）；写审计 `treehole.delete` |
+
+### 关键规则
+
+- **随机昵称**：旧版词表 22 个形容词 × 20 种水果随机组合（如「开心的芒果」），生成时取该班班级墙上已用过的昵称集合，最多尝试 30 次避开重复；班级墙无昵称时兜底显示「匿名的水果」。
+- **限流与蜜罐**：`CC_TREEHOLE_COOLDOWN_MS`（默认 60000，测试时可调小）控制同班级同 IP 冷却；投递页含隐藏字段 `website`，被自动填写则静默丢弃。投递成功才刷新冷却时间；校验失败不占冷却。
+- **邮件提醒**：每封新留言都提醒（不做去重），收件人为「设置 → 通知邮箱」（须为合法邮箱，否则 `notified=false` 只入库）；有启用的 SMTP 发件账号 → 直连（`mail_sends.kind='treehole'`，批次内 1 人「班长通知邮箱」，发送时由留痕纯文本还原旧版灰底留言框 HTML）；否则写 WorkBuddy AI 邮箱 outbox（`notify_jobs.kind='mail_treehole'`，同样 1 个 target）。提醒失败不影响投递结果。主题沿用旧版 `🌳 树洞新留言（YYYY/MM/DD HH:mm:ss）`（Asia/Shanghai），正文含留言内容、是否上墙与昵称。
+- **审计**：`treehole.post`（操作人记「匿名同学」，详情只写编号与上墙 / 仅班长可见，不含 IP）、`treehole.notify`（操作人「系统」，写通知邮箱与通道）、`treehole.update`、`treehole.delete`。
+- **前端**：`#/t/<publicId>` 投递页与 `#/t/<publicId>/wall` 班级墙在登录检查之前路由（免登录）；管理端 `#/treehole`，未读角标与总览「未读匿名树洞」统计卡；分享链接、班级墙、导出 CSV 位于管理端顶部。

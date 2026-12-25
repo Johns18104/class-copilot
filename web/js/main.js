@@ -6,6 +6,7 @@ import { viewShell, normalizeTab } from './views/shell.js';
 import { viewStudent } from './views/student.js';
 import { viewMaterialBoard } from './views/material-board.js';
 import { viewFeedback } from './views/feedback.js';
+import { viewTreeholePublic, viewTreeholeWall } from './views/treehole-public.js';
 
 const root = document.getElementById('app');
 const state = { status: null, me: null, classInfo: null };
@@ -13,7 +14,7 @@ const state = { status: null, me: null, classInfo: null };
 function currentRoute() {
   const raw = location.hash.replace(/^#\/?/, '');
   const segs = raw.split('/').filter(Boolean);
-  return { tab: segs[0] || 'overview', sub: segs[1] || '' };
+  return { tab: segs[0] || 'overview', sub: segs[1] || '', sub2: segs[2] || '' };
 }
 
 function errorScreen(message) {
@@ -86,6 +87,13 @@ async function route() {
   // 信息确认 · 同学反馈页（#/fb/<专属令牌>）：不用管理员登录，令牌即凭据
   if (raw === 'fb') {
     viewFeedback(root, { token: route.sub });
+    return;
+  }
+
+  // 匿名树洞 · 同学匿名投递页（#/t/<班级公开编号>）与班级墙（#/t/<班级公开编号>/wall）：不用管理员登录
+  if (raw === 't') {
+    if (route.sub2 === 'wall') viewTreeholeWall(root, { publicId: route.sub });
+    else viewTreeholePublic(root, { publicId: route.sub });
     return;
   }
 

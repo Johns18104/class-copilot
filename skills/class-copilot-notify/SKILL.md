@@ -21,7 +21,7 @@ description: 执行 Class Copilot 班级工作台发出的通知任务：微信�
 
 1. **拉取任务**（不要打印完整令牌到截图里）
    - `GET <服务地址>/api/notify/job/<token>`
-   - 返回 `job`：`status`、`channel`（`wechat` / `email`）、`kind`（`remind` 未交提醒 / `test` 测试邮件 / `mail_notice` 普通通知 / `mail_confirm` 信息确认 / `mail_confirm_remind` 确认提醒）、`subject`（邮件主题）、`groupName`、`message`、`footer`、`targets: [{rosterId,name,studentNo,email,body?}]`、`className`、`school`、`taskTitle`、`studentLink`、`skillDir`、`skillPath`、`referencePath`、`platform`。
+   - 返回 `job`：`status`、`channel`（`wechat` / `email`）、`kind`（`remind` 未交提醒 / `test` 测试邮件 / `mail_notice` 普通通知 / `mail_confirm` 信息确认 / `mail_confirm_remind` 确认提醒 / `mail_treehole` 匿名树洞新来信提醒）、`subject`（邮件主题）、`groupName`、`message`、`footer`、`targets: [{rosterId,name,studentNo,email,body?}]`、`className`、`school`、`taskTitle`、`studentLink`、`skillDir`、`skillPath`、`referencePath`、`platform`。
    - 若请求返回 404 / 410，或 `job.status !== 'queued'`、`job.alreadyHandled === true`：**不要发送**，结束并告诉用户「这条通知已处理过或已取消」。
 2. **读参考文档（只读这一份）**
    - 直接读 `job.referencePath`（微信按本机平台给出 Windows / macOS 各一份；邮箱是 `references/mail.md`）。
@@ -34,7 +34,7 @@ description: 执行 Class Copilot 班级工作台发出的通知任务：微信�
 > 细节、工具调用和参数以 `references/mail.md` 为准，这里只列不可违反的底线。
 
 - **先看 `job.kind` 决定发法**：
-  - `mail_notice` / `mail_confirm` / `mail_confirm_remind`（「邮件通知」页发出的点对点邮件）→ **逐人单独一封**：`targets` 里每位同学各发一封，To 只放该同学本人，**不放 Cc / Bcc**；主题 = `job.subject` 原文，正文 = `(target.body || job.message)` 原文，空一行后追加 `job.footer` 原文；一人一封，不合并、不群发。个别同学邮箱缺失/非法只记该人 `failed`，其余照发。
+  - `mail_notice` / `mail_confirm` / `mail_confirm_remind` / `mail_treehole`（「邮件通知」页发出的点对点邮件，以及匿名树洞的新来信提醒）→ **逐人单独一封**：`targets` 里每个收件人各发一封，To 只放该收件人本人，**不放 Cc / Bcc**；主题 = `job.subject` 原文，正文 = `(target.body || job.message)` 原文，空一行后追加 `job.footer` 原文；一人一封，不合并、不群发。个别同学邮箱缺失/非法只记该人 `failed`，其余照发。`mail_treehole` 只有 1 个 target（`name` 为「班长通知邮箱」），正文是旧版树洞新留言提醒（含留言内容与是否上墙 / 水果昵称），照发即可；这是只发给班长的私密提醒，**不要**在汇报或群聊里展开正文。
   - `remind` → **整批只发一封**：收件人全部放在 **BCC 密送**（To 填 AI 邮箱自己）；`test` → 只发给 `targets[0].email` 一个人。不拆成多封、不加收件人、不加抄送。
 - **收件人只能来自 `job.targets`**：每人必须有合法邮箱。`remind` 里任何一个邮箱缺失/非法就不发送整条 `failed`；`mail_*` 里只把缺邮箱的人记 `failed`。绝不把多位同学放进同一个 To / Cc 让彼此看见。
 - **内容逐字照用**：主题 = `job.subject` 原文；正文按上面规则取原文（`target.body` 已含称呼/信息表/专属链接/截止提示，不要改写）；不改一个字，不加称呼、不添附件、不加入未在任务里的信息，也不要把 A 同学的链接发给 B 同学。
