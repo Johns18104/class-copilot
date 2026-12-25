@@ -7,15 +7,24 @@ description: 执行 Class Copilot 班级工作台发出的通知任务（微信�
 
 页面上的「确认」就是真人发送决定。**不要再用聊天确认一遍**，拿到任务后直接执行；页面会盯着回执，执行完把结果写回。
 
+## 省时省 token（和下面的硬规则一起执行）
+
+- **只读两份文档**：本文件 + 任务里 `referencePath` 指向的那一份。不读其它技能或参考文档，不联网搜索，不加载通用桌面控制教程。
+- **少截图、截小图**：只截微信窗口区域并缩到宽 ≤ 1100 px（Windows 用技能自带的 `scripts\win-shot.ps1`，macOS 用 `scripts/mac-shot.sh`，或等价裁剪 + 缩放），不截全屏。能用命令输出、剪贴板或控件文本确认的就不截图。
+- **只在检查点停**：进群核对群名 1 张、正文和 @ 全部填完 1 张、发出后确认气泡 1 张；不要每一步都「看一眼 → 动一下」。@ 选人时看候选弹窗的裁剪图即可。
+- **合并动作**：能一条命令连续做完的（激活微信 → 搜索 → 粘贴 → 进群）就一条命令做完再核对，减少来回轮次。
+- **不汇报中间过程、不复述文档**：执行完一次性汇报。
+- **硬停条件一旦命中立刻停**（找不到群、没有唯一候选、要求验证）：不要为了「再确认一下」反复搜索或反复截图，直接写回 `failed` / `partial`。
+
 ## 执行步骤
 
 1. **拉取任务**（不要打印完整令牌到截图里）
    - `GET <服务地址>/api/notify/job/<token>`
-   - 返回 `job`：`status`、`channel`、`groupName`、`message`、`targets: [{rosterId,name,studentNo}]`、`className`、`taskTitle`、`studentLink`、`skillDir`。
+   - 返回 `job`：`status`、`channel`、`groupName`、`message`、`targets: [{rosterId,name,studentNo}]`、`className`、`taskTitle`、`studentLink`、`skillDir`、`skillPath`、`referencePath`、`platform`。
    - 若请求返回 404 / 410，或 `job.status !== 'queued'`、`job.alreadyHandled === true`：**不要发送**，结束并告诉用户「这条通知已处理过或已取消」。
-2. **按渠道读参考文档**
-   - `channel: wechat`：Windows 读 `references/wechat-windows.md`；macOS 读 `references/wechat-mac.md`。
-   - `channel: email`：读 `references/mail.md`（当前版本页面只开放微信群，遇到 email 按文档处理或直接写回 failed）。
+2. **读参考文档（只读这一份）**
+   - 直接读 `job.referencePath`：微信群按本机平台给出（Windows / macOS 各一份），邮箱是 `references/mail.md`。
+   - `channel: email` 当前版本页面未开放，按文档写回 `failed`（detail：「当前版本未启用邮箱通知」）。
 3. **发送前三条硬规则（宁可停下，不可猜）**
    - **群名逐字一致**：只接受显示名去掉末尾 `(数字)` 人数后缀后与 `job.groupName` 完全相同的群。找不到群、或存在多个同名群 → **不发送**，写回 `failed`，detail 写明原因（例如「没找到群名完全一致的群：xxx」）。**不许新建群、不许改发私聊替代。**
    - **目标逐个可确认**：`targets` 里每个人在选人弹窗或群成员里必须能唯一确认。某人找不到、或出现多个同名候选 → 该人记为 `failed`（reason 写清楚），**绝不盲选**；如果一个人都无法确认 → 整条 `failed`，不发任何消息。
@@ -26,7 +35,7 @@ description: 执行 Class Copilot 班级工作台发出的通知任务（微信�
 5. **发送并核对**
    - 发送前截图核对：群名、输入框内容（@ 名单 + 正文，无漏字）。
    - 点「发送」按钮（回车可能不触发），发完截图确认绿色气泡出现。
-   - 截图存放目录：Windows `%TEMP%\class-copilot-notify\`；macOS `/tmp/class-copilot-notify/`（先 `mkdir -p`）。
+   - 截图用窗口裁剪 + 缩小（宽 ≤ 1100 px），存放目录：Windows `%TEMP%\class-copilot-notify\`；macOS `/tmp/class-copilot-notify/`（先 `mkdir -p`）。
 6. **写回回执**（必须做）
    - `POST <服务地址>/api/notify/job/<token>/receipt`，`Content-Type: application/json`：
 
@@ -38,6 +47,8 @@ description: 执行 Class Copilot 班级工作台发出的通知任务（微信�
      "failed": [{ "name": "王五", "reason": "群成员里没找到这个人" }]
    }
    ```
+
+   - Windows 下中文 JSON 内联在命令行容易乱码：把 JSON 用 UTF-8 写进临时文件，再 `curl.exe -s -X POST "<url>" -H "Content-Type: application/json" --data-binary "@<文件>"`。
 
    - 全部目标都 @ 到并发出 → `sent`；部分发出/有人未确认 → `partial`；一条都没发 → `failed`。
    - 回执接口返回 409：说明这条任务已经写回过或已取消，**不要再发一次**，直接汇报。

@@ -1,6 +1,6 @@
 {
   "name": "class-copilot",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Class Copilot 班级工作台：把班级事务搬到网页上，让 AI 助手在本机微信/邮件里真的执行",
   "type": "module",

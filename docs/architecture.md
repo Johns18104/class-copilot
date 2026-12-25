@@ -157,10 +157,10 @@ WorkBuddy AI 邮箱（Agent Mail，地址形如 `xxxx@agent.qq.com`）是绑定�
 ### 链路
 
 1. 任务详情页「一键提醒未交（N）」→ 确认弹窗（群名可改、正文可改、可取消勾选个别人）→ 点「确认并唤醒 WorkBuddy」。**这次点击即真人发送决定**，之后不再逐次询问。
-2. `POST /api/collect/tasks/:id/notify` 建 `notify_jobs` 记录并返回 `prompt` 和 `deepLink = workbuddy://task?prompt=<urlencoded>`。prompt 只有 6 行：确认声明 + 技能文档绝对路径 + 令牌 + 服务地址 + 拉取/回执两个 URL，远小于深链长度上限，**名单和正文不进深链**。
+2. `POST /api/collect/tasks/:id/notify` 建 `notify_jobs` 记录并返回 `prompt` 和 `deepLink = workbuddy://task?prompt=<urlencoded>`。prompt 只有 7 行：确认声明 + 技能文档与本机参考文档的绝对路径 + 令牌 + 服务地址 + 拉取/回执两个 URL，远小于深链长度上限，**名单和正文不进深链**。服务端就在执行器本机，按 `process.platform` 直接把对应平台的参考文档（Windows / macOS）写进指令，执行器不用自己找目录、也不会读错平台。
 3. 页面把 `location.href` 设为深链唤起本机 WorkBuddy；弹窗同时提供「打开 WorkBuddy」按钮（href 兜底）和「复制指令」。
-4. 本机 WorkBuddy 读 `skills/class-copilot-notify/SKILL.md` → `GET /api/notify/job/:token` 拿到群名、正文、目标和 `skillDir`（同时 `attempts + 1`，写审计 `notify.claim`）。
-5. 按技能规则操作微信电脑版（Windows 参考 / macOS 参考），成功后 `POST /api/notify/job/:token/receipt` 写回 `sent/partial/failed` 和未成功名单（写审计 `notify.receipt`）。
+4. 本机 WorkBuddy 读 `skills/class-copilot-notify/SKILL.md` 和 `referencePath` → `GET /api/notify/job/:token` 拿到群名、正文、目标和 `skillDir` / `referencePath` / `platform`（同时 `attempts + 1`，写审计 `notify.claim`）。
+5. 按技能规则操作微信电脑版（Windows 参考 / macOS 参考），成功后 `POST /api/notify/job/:token/receipt` 写回 `sent/partial/failed` 和未成功名单（写审计 `notify.receipt`）。执行器提速约束：不联网、不读无关文档；截图只用技能自带的 `scripts/win-shot.ps1` / `scripts/mac-shot.sh` 裁剪到微信窗口并缩到宽 ≤ 1100 px（控制图片 token），全流程只在 3~4 个检查点截图。
 6. 详情页「通知记录」每 4 秒轮询一次，有 `queued` 任务时自动刷新；每条可取消（`POST /api/notify/jobs/:id/cancel`）、可重新打开 WorkBuddy、可复制指令。
 
 ### 安全与幂等

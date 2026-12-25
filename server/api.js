@@ -5,7 +5,7 @@ import { HttpError, fail, readJson, readBinary, parseCookies, serializeCookie, s
 import { hashPassword, verifyPassword, passwordProblem, newSessionToken, sha256Hex, signValue, verifyValue } from './security.js';
 import { parseRosterText } from './roster.js';
 import { buildZip, safeName } from './zip.js';
-import { defaultMessage, studentLink, mapNotifyJob } from './notify.js';
+import { defaultMessage, studentLink, mapNotifyJob, platformInfo } from './notify.js';
 
 const COOKIE_NAME = 'cc_session';
 const STUDENT_COOKIE = 'cc_stu';
@@ -621,6 +621,7 @@ export function createApi({ store, config, limiters, version }) {
       if (job.status === 'cancelled') fail(410, '这条通知已被取消，不要发送');
       const cls = store.getClass(job.class_id);
       const baseUrl = config.appUrl || job.base_url || appBase(ctx);
+      const pinfo = platformInfo(config.root, job.channel);
       let targets = [];
       try { targets = JSON.parse(job.targets || '[]'); } catch { targets = []; }
       if (job.status === 'queued') {
@@ -641,7 +642,10 @@ export function createApi({ store, config, limiters, version }) {
           className: cls ? cls.name : '',
           school: cls ? cls.school : '',
           studentLink: cls ? studentLink(baseUrl, cls) : '',
-          skillDir: path.join(config.root, 'skills', 'class-copilot-notify'),
+          skillDir: pinfo.skillDir,
+          skillPath: pinfo.skillPath,
+          referencePath: pinfo.referencePath,
+          platform: pinfo.platform,
           createdAt: job.created_at,
         },
       };

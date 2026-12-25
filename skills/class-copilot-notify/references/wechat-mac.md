@@ -6,8 +6,9 @@
 
 - 微信桌面端已登录（`pgrep -f WeChat.app`）。
 - WorkBuddy 已获「辅助功能 + 屏幕录制」权限；所有操作加 `dangerouslyDisableSandbox: true`。
-- 需要 `pyobjc-framework-Quartz`；写剪贴板用 `pbcopy`；截图用 `screencapture -x`。
+- 需要 `pyobjc-framework-Quartz`；写剪贴板用 `pbcopy`；截图用技能自带的 `scripts/mac-shot.sh`（`sh "<skillDir>/scripts/mac-shot.sh" /tmp/class-copilot-notify/01-group.jpg "x,y,w,h"`，自动缩到宽 ≤ 1100 px；不传区域就截全屏）。全屏 Retina 图很费 token，尽量裁到微信窗口区域。
 - **键鼠操作和核对截图放在同一条命令里连贯完成**——两次调用之间 WorkBuddy 会抢焦点，`open -a WeChat` 重新激活还会关掉搜索浮层。
+- **只在检查点截图**（进群后群名 1 张、正文 + @ 填完 1 张、发出后气泡 1 张），中间步骤用命令返回值判断，不要一步步「看一眼动一下」。
 
 ## 流程
 
