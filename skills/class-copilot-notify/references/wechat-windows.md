@@ -6,13 +6,14 @@ Windows 没有统一的微信命令行接口，走**截图 + 鼠标键盘 UI 自
 
 - 确认微信电脑版已登录并处于可操作状态（任务栏/托盘可见，未锁屏）。
 - 截图目录：`%TEMP%\class-copilot-notify\`，先建好。
-- **截图统一用技能自带的 `scripts\win-shot.ps1`**（在 `job.skillDir` 下）。它会把画面裁剪到微信窗口、缩到宽 1100 px 存成 JPEG，并顺手把微信切到前台：
+- **截图统一用技能自带的 `scripts\win-shot.ps1`**（在 `job.skillDir` 下）。它用系统自带的 WinForms / UI 自动化把画面裁剪到微信窗口、缩到宽 1100 px 存成 JPEG，加 `-Activate` 时顺带把微信切到前台：
 
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File "<skillDir>\scripts\win-shot.ps1" -Out "$env:TEMP\class-copilot-notify\01-group.jpg"
+  powershell -NoProfile -ExecutionPolicy Bypass -File "<skillDir>\scripts\win-shot.ps1" -Out "$env:TEMP\class-copilot-notify\01-group.jpg" -Activate
   ```
 
   - 成功输出 `OK <路径> <宽>x<高>`；找不到微信主窗口输出 `WINDOW_NOT_FOUND`（先确认微信已启动；实在不行再加 `-Full` 退回全屏截图，但更费 token）。
+  - 如果被执行器安全策略 / 防病毒软件拦截（例如提示「脚本包含恶意内容」）：**不要关闭杀毒软件，也不要自行加白名单或改写脚本绕过**；停下，写回 `failed` 回执（detail：「截图脚本被安全软件拦截」），在汇报里贴上报错原文，由用户决定怎么处理。
   - 每张图都看得到窗口顶部群名和输入框，不需要另行截全屏或分区域。
 - 激活 / 按键 / 剪贴板：PowerShell `Set-Clipboard -Value '文本'`、`(New-Object -ComObject WScript.Shell).AppActivate(...)`、`SendKeys` 的 `Ctrl+F` / `Ctrl+V` / `{ENTER}`。中文一律剪贴板粘贴，不要按键逐字输入。
 - **合并动作**：把「激活微信 → 搜索群 → 粘贴 → 回车/点结果进群」放在同一条命令里连贯做完，再截 1 张核对；不要每做一小步就停下来截一张。
@@ -48,3 +49,11 @@ Windows 没有统一的微信命令行接口，走**截图 + 鼠标键盘 UI 自
 
 - 同一时间只执行一条通知任务；连续通知之间至少间隔 1 分钟，避免触发风控。
 - 页面确认后不要再去问用户「确认发送吗」——确认已经完成；只在遇到同名歧义、找不到群这类硬停条件时写回失败，让用户在页面上决定怎么处理。
+
+## 可选：改用 WorkBuddy 虚拟桌面（进阶，自行折腾）
+
+默认流程是在**当前桌面**用 PowerShell 键鼠操作微信，下面这些约束都不变。如果你已经在本机 WorkBuddy 里开启「控制桌面」并完成授权，也可以改用 WorkBuddy 自带的桌面控制（computer-use）在虚拟桌面里操作：把本文件「准备」「流程」里的 PowerShell 键鼠和 `win-shot.ps1` 换成桌面控制提供的截图、点击、输入即可。
+
+- 业务硬规则一条都不能省：群名逐字一致、唯一候选、不改正文、发前核对、写回回执、硬停即停。
+- 截图同样尽量只截微信窗口或相关区域并缩小，保持在检查点截图，不要每步一张。
+- 这条路径依赖 WorkBuddy 版本与授权状态，仓库默认不测试、不保证；出问题请回到默认的当前桌面方式。
