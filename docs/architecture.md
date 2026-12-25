@@ -7,9 +7,9 @@ Class Copilot 由三层组成，每一层都可以单独替换：
         │  fetch /api/*  （同源 cookie 会话）
         ▼
 Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto）
-        │  Repository 方法（store.js）
+        │  Repository 方法（store.js） + 文件存储接口（storage.js）
         ▼
-数据层：SQLite（DATA_DIR/class-copilot.db）  ← 后续可加 WorkBuddy 云托管适配器
+数据层：SQLite（DATA_DIR/class-copilot.db） + 上传文件（本地磁盘 DATA_DIR/uploads 或 S3 兼容对象存储）
 ```
 
 ## 后端
@@ -34,9 +34,46 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | `server/namecheck.js` | 名单核查领域逻辑：文本抽名（顿号/逗号/空白分隔，姓名后吸附学号）、姓名模糊匹配、重名/名单外判定、增量比对 `applyPresent`、点选切换、名单替换保留规则、自动关闭/重开/清除、结果与催办文案、WorkBuddy 识图提示词、导出表格匹配 `buildExportAOA` |
 | `server/namecheck-routes.js` | 名单核查路由：任务 CRUD、点选、比对、名单替换/恢复/移出、名单外与重名处理、关闭/重开/清除、催办文案、识图 API 配置与 OCR 代理、Excel/CSV 解析、老师表格导出 |
 | `server/xlsx.js` | 零依赖表格读写：ZIP（central directory + inflateRawSync/deflateRawSync）与 OOXML `sharedStrings / inlineStr / 数字 / 布尔` 解析，第一张工作表；CSV/TSV 解析；XLSX 生成（inlineStr、按内容估列宽、可选整行填充色） |
-| `server/config.js` | 读取环境变量，给出默认值 |
+| `server/storage.js` | 上传文件存储适配器：`createStorage(config)` 返回统一接口 `put / get / del / ping`；本地磁盘实现（目录 0600、路径越界校验）+ S3 兼容对象存储实现（零依赖 AWS SigV4 签名、虚拟主机 / 路径风格、超时、404 回落本地旧文件） |
+| `server/config.js` | 读取环境变量，给出默认值；对象存储配置校验（缺项拒绝启动） |
 
-### 数据模型（M1）
+## 云托管适配（M4.5）
+
+### 范围
+
+- **数据仍在 SQLite**（`DATA_DIR/class-copilot.db`），容器 / 云主机上把 `DATA_DIR` 挂持久卷即可；不引入外部数据库。
+- **上传文件存储可切**：`server/storage.js` 把「保存 / 读取 / 删除上传文件」抽成统一接口，默认本地磁盘，设置 `S3_ENDPOINT` 后改用 S3 兼容对象存储（COS / OSS / MinIO / AWS S3）。路由层只调用 `storage.put / get / del`，不直接碰文件系统或对象存储 SDK。
+- **部署适配**：`HOST` / `PORT` / `DATA_DIR` / `TRUST_PROXY` / `COOKIE_SECURE` / `APP_URL` 环境变量；Dockerfile 非 root 运行 + HEALTHCHECK；优雅退出（SIGTERM / SIGINT 关监听、关数据库）；启动失败友好报错（端口占用、数据目录不可写、对象存储配置不完整）。
+
+### 配置校验（`config.js`）
+
+- `S3_ENDPOINT` 为空 → `storage.mode = 'local'`，不读取其他 S3 变量。
+- `S3_ENDPOINT` 非空时 `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` 缺一不可，缺失时抛错（启动入口捕获后打印中文原因并以 1 退出，不会悄悄回退本地磁盘）；URL 必须是 http / https。
+- 端点风格：`S3_PATH_STYLE` 留空时自动判断——IP 主机（如 `127.0.0.1`、`[::1]`、MinIO）用路径风格 `endpoint/bucket/key`，域名端点用虚拟主机风格 `bucket.endpoint/key`（COS / OSS / S3 通用）；也可填 `1` / `0` 强制。
+- `S3_REGION` 默认 `us-east-1`；`S3_PREFIX` 默认 `class-copilot`（自动去首尾斜杠）；`S3_TIMEOUT_MS` 默认 `30000`。
+
+### S3 适配器实现
+
+- 对象键与本地相对路径一致：`<classId>/<storedName>.<ext>`，完整键 = `S3_PREFIX + '/' + key`；每个路径段按 RFC 3986 编码。
+- 签名：`signS3Request()` 本地实现 AWS Signature Version 4（`node:crypto` 的 HMAC-SHA256 链 + SHA-256 负载哈希），签 `host`、`x-amz-date`、`x-amz-content-sha256` 与 `content-type`（PUT 时），已在 AWS 官方示例向量上验证签名一致。不依赖第三方 SDK，无额外依赖。
+- 请求：`PUT`（上传，`content-type: application/octet-stream`）、`GET`（下载）、`DELETE`（删除）；`AbortSignal.timeout(S3_TIMEOUT_MS)`。
+- 错误映射：2xx 正常；GET / DELETE 的 404 视为「对象不存在」；其余非 2xx 抛 `HttpError(502, '对象存储请求失败（HTTP 状态码 [Code]）')`（Code 从 S3 XML 里提取，不含 XML 全文）；网络错误 / 超时抛 502「对象存储连接失败：原因」。删除失败只记一行服务端 `console.warn`（不含凭据），不影响主流程。
+- **旧文件回落**：从本地磁盘切到对象存储后，GET 在对象存储 404 时会尝试读本地 `DATA_DIR/uploads/<key>`，旧文件仍可下载（不自动搬运、不自动删除）；`scripts/uploads-to-s3.mjs` 可把本地文件补传到对象存储（幂等、不删本地、失败列出并非 0 退出）。
+- 上传 / 下载 / 删除接口行为与本地磁盘完全一致：仍由工作台鉴权后转发，不重定向到对象地址、不暴露桶地址或预签名链接。
+
+### 健康检查与启动
+
+- `GET /api/health` → `{ok:true, version, storage:'local'|'s3'}`；先跑一次 `SELECT 1`，数据库不可用返回 503。不返回桶名、端点、密钥；不做对象存储网络探测（健康检查要快）。
+- 启动日志：监听地址、数据目录、存储模式（s3 时只打印端点主机 / 桶 / 前缀，不打印密钥）、反向代理模式提示。
+- 优雅退出：收到 SIGTERM / SIGINT 后 `server.close()` + 关闭空闲连接 + `db.close()`，5 秒兜底强退。
+- Docker：`node:24-slim`，`COPY --chown=node:node`，`/data` 归 `node` 用户，`USER node`，`HEALTHCHECK` 用 Node 原生 `fetch` 访问 `/api/health`；compose 用命名卷 `cc-data` 持久化 `/data`，环境变量通过 `.env` 注入。
+
+### 反向代理适配
+
+- `TRUST_PROXY=1` 时：`clientIp` 取 `X-Forwarded-For` 第一段；`isSecure` 在 `COOKIE_SECURE=1`、TLS 直连 socket、或 `X-Forwarded-Proto: https` 时为真；`appBase` 在 `APP_URL` 为空时按 `https` + `Host` 生成链接。
+- 反向代理需保留 `Host` 并覆盖 `X-Forwarded-For`（Nginx 用 `$remote_addr`），否则客户端 IP 可被伪造；`TRUST_PROXY` 默认关闭。
+
+
 
 - `classes` 班级空间：学校、学院、年级、班级、学期、`public_id`（同学入口的随机编号，12 位、去掉易混字符）、`is_demo`
 - `users` 管理员账号：`username` 全局唯一，`password_hash` 为 scrypt 哈希，`role` 目前是 `owner` / `admin`
@@ -50,7 +87,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 - `collect_tasks` 收集任务：`title`、`description`、`deadline`、`allow_types`（逗号分隔：doc/sheet/slide/image/archive）、`max_mb`、`status`（open/closed）、`pinned`
 - `collect_task_targets` 应交名单快照：建任务时把当时的在册名单复制进来，之后名单增删不影响旧任务
 - `collect_files` 提交文件：`original_name`、`stored_name`（随机 hex，磁盘文件名从不使用用户输入）、`ext`、`size`、`sha256`、`active`（撤回/删除只置 0，磁盘文件同步 unlink）
-- 文件落在 `DATA_DIR/uploads/<classId>/<stored_name>.<ext>`，权限 0600
+- 文件默认落在 `DATA_DIR/uploads/<classId>/<stored_name>.<ext>`，权限 0600；切到对象存储后对象键为 `<classId>/<stored_name>.<ext>`（见「云托管适配（M4.5）」）
 
 ### 数据模型（M4.1 · 纸质材料收发统计）
 

@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import { HttpError, fail, readJson, readBinary, parseCookies, serializeCookie, sendJson, sendError } from './http.js';
 import { hashPassword, verifyPassword, passwordProblem, newSessionToken, sha256Hex, signValue, verifyValue } from './security.js';
@@ -76,7 +74,8 @@ function safeFileInput(raw) {
   return String(raw ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
-export function createApi({ store, config, limiters, version }) {
+export function createApi({ store, config, limiters, storage, version }) {
+  const files = storage || createStorage(config);
   // 用于「账号不存在」时也走一次 scrypt，避免靠响应时间猜账号是否存在
   const DUMMY_HASH = hashPassword('dummy-password-for-timing');
 
@@ -146,12 +145,9 @@ export function createApi({ store, config, limiters, version }) {
     };
   }
 
-  const uploadsRoot = path.resolve(config.uploadsDir);
-  const uploadPath = (classId, storedName, ext) => path.join(uploadsRoot, String(classId), `${storedName}.${ext}`);
-  async function removeUploads(classId, files) {
-    for (const f of files) {
-      try { await fs.promises.unlink(uploadPath(classId, f.stored_name ?? f.storedName, f.ext)); } catch { /* 已不在磁盘上就忽略 */ }
-    }
+  const uploadKey = (classId, storedName, ext) => files.keyOf(classId, storedName, ext);
+  async function removeUploads(classId, list) {
+    for (const f of list) await files.del(uploadKey(classId, f.stored_name ?? f.storedName, f.ext));
   }
   function sha256Buffer(buf) {
     return crypto.createHash('sha256').update(buf).digest('hex');
@@ -301,7 +297,12 @@ export function createApi({ store, config, limiters, version }) {
     ...mailRoutes,
     ...treeholeRoutes,
     ...namecheckRoutes,
-    'GET /api/health': async () => ({ ok: true, version }),
+    'GET /api/health': async () => {
+      let dbOk = false;
+      try { dbOk = store.ping(); } catch { dbOk = false; }
+      if (!dbOk) fail(503, '数据库暂时不可用');
+      return { ok: true, version, storage: files.mode };
+    },
 
     'GET /api/setup/status': async () => ({ ok: true, initialised: store.classCount() > 0 }),
 
@@ -629,8 +630,8 @@ export function createApi({ store, config, limiters, version }) {
       const id = Number(ctx.params.id);
       const file = store.getCollectFile(id);
       if (!file || file.classId !== u.classId || !file.active) fail(404, '文件不存在或已被删除');
-      let buf;
-      try { buf = await fs.promises.readFile(uploadPath(file.classId, file.storedName, file.ext)); } catch { fail(404, '文件已不在服务器上'); }
+      const buf = await files.get(uploadKey(file.classId, file.storedName, file.ext));
+      if (!buf) fail(404, '文件已不在服务器上');
       return { __raw: true, status: 200, headers: attachmentHeaders(file.ext, file.originalName), body: buf };
     },
 
@@ -794,7 +795,14 @@ export function createApi({ store, config, limiters, version }) {
       const used = new Set();
       for (const r of rows) {
         let buf;
-        try { buf = await fs.promises.readFile(uploadPath(u.classId, r.storedName, r.ext)); } catch { continue; }
+        try {
+          buf = await files.get(uploadKey(u.classId, r.storedName, r.ext));
+        } catch (err) {
+          // 单个文件读不到（已不在存储里）就跳过；存储整体不可用时直接把 502 抛给前端
+          if (err instanceof HttpError) throw err;
+          continue;
+        }
+        if (!buf) continue;
         const folder = safeName(r.rosterName, '未知同学');
         let entryPath = `${folder}/${safeName(r.originalName, '未命名')}`;
         if (used.has(entryPath)) {
@@ -1147,10 +1155,7 @@ export function createApi({ store, config, limiters, version }) {
       if (!buf.length) fail(400, '文件是空的');
 
       const storedName = crypto.randomBytes(12).toString('hex');
-      const dir = path.join(uploadsRoot, String(s.classId));
-      await fs.promises.mkdir(dir, { recursive: true });
-      const dest = path.join(dir, `${storedName}.${ext}`);
-      await fs.promises.writeFile(dest, buf, { mode: 0o600 });
+      await files.put(uploadKey(s.classId, storedName, ext), buf);
 
       const id = store.addCollectFile({
         taskId: task.id,
@@ -1186,8 +1191,8 @@ export function createApi({ store, config, limiters, version }) {
       const id = Number(ctx.params.id);
       const file = store.getCollectFile(id);
       if (!file || file.classId !== s.classId || file.rosterId !== s.rosterId || !file.active) fail(404, '文件不存在或已被撤回');
-      let buf;
-      try { buf = await fs.promises.readFile(uploadPath(file.classId, file.storedName, file.ext)); } catch { fail(404, '文件已不在服务器上'); }
+      const buf = await files.get(uploadKey(file.classId, file.storedName, file.ext));
+      if (!buf) fail(404, '文件已不在服务器上');
       return { __raw: true, status: 200, headers: attachmentHeaders(file.ext, file.originalName), body: buf };
     },
   };

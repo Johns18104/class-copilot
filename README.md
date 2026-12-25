@@ -10,7 +10,7 @@
 - 多班级空间：一份部署可以服务多个班级，每个班有独立的名单、管理员、数据。
 - 安全默认：管理员是账号（密码 scrypt 哈希 + 会话 token），同学端免登录；登录限流、审计日志、改密踢下线、同源校验、严格 CSP。
 
-## 现在做到哪了（v0.8.0 · M1 底座 + M2 文档收集 + M3 微信一键提醒 + M3.5 邮箱提醒 + M4.1 纸质材料收发统计 + M4.2 邮件通知 + M4.3 匿名树洞 + M4.4 名单核查）
+## 现在做到哪了（v0.9.0 · M1 底座 + M2 文档收集 + M3 微信一键提醒 + M3.5 邮箱提醒 + M4.1 纸质材料收发统计 + M4.2 邮件通知 + M4.3 匿名树洞 + M4.4 名单核查 + M4.5 云托管适配）
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -22,7 +22,8 @@
 | **M4.2** | 邮件通知：发通知（逐人一封普通邮件）、信息确认（专属核对链接 + 字段防呆 + 免登录反馈页 `#/fb/<token>` + 汇总 / CSV / 一键提醒未提交）、发送记录（逐人结果 / 明细 / 补发 / 取消 / 导出）、直连 SMTP 发件账号（多账号轮发 + 失败自动切换 + 长连接复用 + 检测）或 WorkBuddy AI 邮箱逐人发送（没配 SMTP 时自动回落） | ✅ 已完成 |
 | **M4.3** | 匿名树洞：复刻旧版「班级匿名树洞」玩法的免登录投递页 `#/t/<publicId>`（2–1000 字、可勾选「同时展示到班级墙」→ 随机「形容词+水果」昵称）、班级墙 `#/t/<publicId>/wall`（最近 200 条上墙留言：昵称 + 内容 + 日期）、每封新留言一封提醒邮件（旧版主题与灰底留言框 HTML，SMTP 优先、WorkBuddy AI 邮箱回落）、管理端（未读角标 / 状态 / 备注 / 搜索 / 删除 / CSV）、60 秒同 IP 冷却 + 蜜罐 | ✅ 已完成 |
 | **M4.4** | 名单核查：多任务制（各自名单快照）、截图识图（自配 OpenAI 兼容视觉 API 代理 / 或复制 WorkBuddy 识图提示词）/ 文本 / Excel·CSV 三种录入合并累计、重名按学号人工确认、名单外人工加入或忽略、全员完成自动关闭、催办提示词（WorkBuddy 微信群真实 @）、导出老师表格（核对状态反填 + 未匹配行整行标黄）、零依赖 XLSX 解析与生成 | ✅ 已完成 |
-| **M4（其余）** | 云托管适配器、`?demo=1` 演示模式 | ⏳ 计划中 |
+| **M4.5** | 云托管适配：容器化部署（非 root 运行、健康检查、持久卷、优雅退出）、反向代理 / HTTPS 适配（`TRUST_PROXY` / `COOKIE_SECURE` / `APP_URL`）、上传文件存储适配器（本地磁盘 / S3 兼容对象存储，零依赖 SigV4 签名，旧文件回落读取 + 补传脚本） | ✅ 已完成 |
+| **M4（其余）** | `?demo=1` 只读演示模式 | ⏳ 计划中 |
 
 ## 快速开始
 
@@ -121,24 +122,86 @@ node server.js        # 或 npm start
 - **名单维护**：任务里可「从 Excel 导入替换」（同名不同学号的两位同学都会保留）/「从文本导入替换」/「恢复班级名单」/ 单个移出；替换时已核对记录按学号优先、唯一姓名兜底保留；自动关闭的任务若新名单还有人没核对会自动重开。
 - **隐私与安全**：识图 API 的 Key 只保存在本机 SQLite 数据库，接口只回 `hasKey` 不回显；截图只在浏览器内存里缩放后发给你自己配置的 API（或交给本机 WorkBuddy），工作台不保存截图、上传的 Excel 文件和导出表格；AI 配置与任务变更写审计日志（不记 Key）。表格解析与导出为服务端零依赖实现，单元格统一按文本读取，避免长学号 / 手机号丢前导零。
 
-### Docker
+### 云托管适配（v0.9.0）
+
+同一份代码既能在本机跑，也能直接放到云主机 / 容器里用；上传文件默认存本地磁盘，也可以一键切到 S3 兼容对象存储。数据层（SQLite，`DATA_DIR/class-copilot.db`）与文件层（`server/storage.js`）分开，切存储不用改数据库、不用迁数据。
+
+**1）直接上容器（Docker Compose）**
 
 ```bash
+cp .env.example .env        # 按需填写域名 / 对象存储，不填也能跑
 docker compose up -d --build
-# 打开 http://127.0.0.1:3700
+curl http://127.0.0.1:3700/api/health   # {"ok":true,"version":"0.9.0","storage":"local"}
 ```
+
+- 容器内以非 root 用户（`node`）运行；内置健康检查每 30 秒访问 `/api/health`；数据库与上传文件放在命名卷 `cc-data`，重建容器不丢。
+- 想改用宿主机目录挂载，把 `docker-compose.yml` 里的 `cc-data:/data` 换成 `./data:/data`，并确保 `./data` 对容器里的 node 用户（uid 1000）可写：`mkdir -p data && sudo chown -R 1000:1000 data`。
+- 本机直接跑：`node server.js`（数据在 `./data`）；收到 `SIGTERM` / `Ctrl+C` 时会先关闭监听和数据库再退出。
+
+**2）放在 HTTPS 反向代理后面（云主机 / 云负载均衡）**
+
+把服务跑在 `0.0.0.0:3700`，前面挂 Caddy / Nginx 申请 HTTPS 证书，然后在 `.env` 里设：
+
+- `TRUST_PROXY=1`：信任 `X-Forwarded-For` / `X-Forwarded-Proto`（登录限流的客户端 IP、会话 cookie 的 Secure 判断都看它）；
+- `COOKIE_SECURE=1`：强制会话 cookie 只走 HTTPS；
+- `APP_URL=https://你的域名`：通知 / 回执里的链接、同学入口链接都按这个地址生成（不填则按管理员打开页面时的地址）。
+
+Nginx 最简配置（Caddy 用 `reverse_proxy 127.0.0.1:3700` 即可，Caddy 会自动申请证书并设置转发头）：
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name class.example.com;
+    # ssl_certificate / ssl_certificate_key 按你的证书路径填写
+
+    client_max_body_size 105m;   # 收集任务单文件上限最高 100MB
+
+    location / {
+        proxy_pass http://127.0.0.1:3700;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;   # 覆盖而不是追加，防止伪造客户端 IP
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+- 保留 `Host` 头（同源校验与同学入口链接依赖它）；`X-Forwarded-For` 用 `$remote_addr` 覆盖而不是追加，避免客户端自带伪造头影响登录限流。
+- 工作台不依赖会话粘滞或 WebSocket，单实例 + 反向代理即可；健康检查打 `GET /api/health`。
+- 备份就是备份 `DATA_DIR`（停服务复制，或用 `sqlite3 class-copilot.db ".backup out.db"` 在线备份）；切了对象存储后数据库仍需随 `DATA_DIR` 一起备份。
+
+**3）上传文件切到对象存储（可选）**
+
+「文档收集」里同学上传的文件默认存在 `DATA_DIR/uploads/`。在 `.env` 配一组 S3 兼容对象存储（腾讯云 COS、阿里云 OSS、MinIO、AWS S3 均可）后改存对象存储，数据库仍是本地 SQLite 文件。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `S3_ENDPOINT` | 空 | 对象存储访问域名（如 `https://cos.ap-shanghai.myqcloud.com`、`http://127.0.0.1:9000`）；**留空即用本地磁盘** |
+| `S3_BUCKET` | 空 | 存储桶名（COS 形如 `class-copilot-1250000000`） |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 空 | 访问密钥；只从环境变量读取，不写数据库、不写日志、不进审计 |
+| `S3_REGION` | `us-east-1` | 地域（COS 填 `ap-shanghai` 之类，OSS 填 `cn-hangzhou` 之类，MinIO 默认即可） |
+| `S3_PREFIX` | `class-copilot` | 对象键前缀 |
+| `S3_PATH_STYLE` | 空 | 留空自动：IP 端点用路径风格（MinIO 等），域名端点用虚拟主机风格（COS / OSS / S3 通用）；也可填 `1` / `0` 强制指定 |
+| `S3_TIMEOUT_MS` | `30000` | 单次对象存储请求超时（毫秒） |
+
+- 配置不完整（缺桶名或密钥）时服务直接拒绝启动并指出缺哪一项，不会悄悄落回本地磁盘。
+- 启动日志与 `/api/health` 只显示存储模式（`local` / `s3`），不输出桶名与密钥。
+- 对象键与本地路径一致：`<班级 id>/<随机文件名>.<扩展名>`；签名在服务端本地计算（AWS SigV4，`node:crypto`），不依赖任何第三方 SDK。
+- **从本地磁盘切到对象存储**：旧文件不用搬迁也能继续下载（对象存储里没有时自动回落读取本地 `DATA_DIR/uploads/`）；想彻底搬过去，运行 `node --env-file=.env scripts/uploads-to-s3.mjs`（只补传、不删本地文件，可重复执行）。
+- 下载仍由工作台鉴权后从对象存储读回再转发给浏览器，不暴露桶地址与预签名链接，鉴权规则与本地磁盘完全一致。
+- 权限上只需要该桶的读 / 写 / 删对象权限（`GetObject`、`PutObject`、`DeleteObject`），不需要列桶。
 
 ### 环境变量
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PORT` | `3700` | 监听端口 |
-| `HOST` | `127.0.0.1` | 监听地址；局域网/容器访问设为 `0.0.0.0` |
+| `HOST` | `127.0.0.1` | 监听地址；局域网 / 容器 / 云主机设为 `0.0.0.0` |
 | `DATA_DIR` | `./data` | SQLite 数据库与上传文件（`uploads/`）的存放目录 |
-| `TRUST_PROXY` | `0` | 部署在反向代理后设为 `1`（用于读取客户端 IP、识别 https） |
+| `TRUST_PROXY` | `0` | 部署在可信反向代理后设为 `1`（读取 `X-Forwarded-For` 客户端 IP、识别 `X-Forwarded-Proto: https`） |
 | `COOKIE_SECURE` | `0` | 强制会话 cookie 只走 HTTPS |
-| `APP_URL` | 空 | 本机 WorkBuddy 执行通知时访问服务的地址（如 `http://192.168.1.20:3700` 或公网地址）；留空则使用管理员打开页面时的地址 |
+| `APP_URL` | 空 | 通知 / 回执里访问服务的地址（如 `https://class.example.com`）；留空则使用管理员打开页面时的地址 |
 | `CC_OCR_TIMEOUT_MS` | `60000` | 名单核查「AI 识别」调用自配视觉 API 时的单张超时（毫秒） |
+| `S3_ENDPOINT` 等 | 空 | 对象存储配置，见上面「云托管适配」；全部留空用本地磁盘 |
 
 ## 目录结构
 
@@ -165,7 +228,8 @@ class-copilot/
 │   ├── namecheck.js        名单核查领域：文本抽名与学号吸附、重名/名单外判定、增量比对、重开/自动关闭、催办提示词、导出表格匹配
 │   ├── namecheck-routes.js 名单核查接口：任务 CRUD / 点选 / 比对 / 名单替换与恢复 / 识图 API 配置与 OCR 代理 / 表格解析与导出
 │   ├── xlsx.js             零依赖 XLSX 解析与生成（ZIP + OOXML，含整行淡黄填充）与 CSV / TSV 解析
-│   └── config.js           环境变量
+│   ├── storage.js          上传文件存储适配器：本地磁盘 / S3 兼容对象存储（零依赖 SigV4 签名、旧文件回落读取）
+│   └── config.js           环境变量（含对象存储配置校验）
 ├── web/                    原生前端（ES Modules，无构建）
 │   ├── index.html
 │   ├── styles.css          自适应亮/暗色
@@ -178,9 +242,12 @@ class-copilot/
 │   └── class-copilot-notify/  WorkBuddy 执行技能：微信 / 邮件通道规则（references/mail.md 含逐人一封的 mail_notice / mail_confirm / mail_confirm_remind）
 ├── docs/
 │   └── architecture.md     架构、数据模型、权限模型、WorkBuddy 联动方案
-├── scripts/                私有迁移脚本等（不进仓库）
-├── Dockerfile
-└── docker-compose.yml
+├── scripts/
+│   ├── uploads-to-s3.mjs   把本地 uploads/ 的历史文件补传到对象存储（可选）
+│   └── private/            私有迁移脚本等（.gitignore 忽略，不进仓库）
+├── .env.example            环境变量样例（含反向代理与对象存储说明）
+├── Dockerfile              非 root 运行 + 健康检查
+└── docker-compose.yml      命名卷持久化 + 健康检查
 ```
 
 ## 安全设计
@@ -195,7 +262,10 @@ class-copilot/
 - **审计**：初始化、登录、改密、导名单都会写入 `audit_log`，谁在什么时间做了什么一目了然。
 - **前端零 innerHTML**：所有文本走 `textContent`，天然防 XSS。
 - **同学入口**：班级入口带 12 位随机 `public_id`（相当于发到群里才进得来的邀请码，不是强安全边界）；选名后签发 HMAC 签名、HttpOnly 的 `cc_stu` cookie，30 天有效，每次请求回查名册。「选名字免登录」防误交不防冒名。
-- **上传安全**：只接受扩展名白名单内的文件（不含 html/svg/js 等可执行内容）；磁盘文件名用随机串，永不采用用户文件名；按任务上限流式限长（超限 413）；下载一律 `application/octet-stream` + `attachment` + `nosniff`，浏览器不会渲染上传内容；同学只能看/删自己的文件，越权一律 404。
+- **上传安全**：只接受扩展名白名单内的文件（不含 html/svg/js 等可执行内容）；磁盘 / 对象键文件名用随机串，永不采用用户文件名；按任务上限流式限长（超限 413）；下载一律 `application/octet-stream` + `attachment` + `nosniff`，浏览器不会渲染上传内容；同学只能看/删自己的文件，越权一律 404。
+- **对象存储凭据**：S3 密钥只从环境变量读取，不写进数据库、日志、审计和 `/api/health`；SigV4 签名在服务端本地计算；接口不暴露桶地址或对象 URL，下载仍须工作台鉴权。
+- **反向代理信任**：`TRUST_PROXY=1` 只在可信反向代理后开启；客户端 IP 取 `X-Forwarded-For` 第一段，反代需覆盖该头（Nginx 用 `$remote_addr`），否则登录限流的 IP 可被伪造；直接暴露公网时保持默认 `0`。
+- **容器运行**：镜像内以非 root 用户运行；数据目录独立挂载持久卷；`/api/health` 返回 `{ok, version, storage}`，数据库不可用时 503。
 - **通知任务令牌**：每条通知生成 44 位随机令牌，本机 WorkBuddy 凭令牌拉取任务和写回回执（不需要管理员会话）；令牌只能读取/写回这一条通知，回执只能写一次（重复 409），已取消的令牌返回 410；知道令牌也看不到班级名单或其他数据。
 - **SMTP 发件账号**：授权码 / 密码只存在本机 SQLite 的 `mail_accounts` 表里，列表与详情接口只返回 `hasPassword` 布尔值，永不回传授权码；审计日志不记授权码。直连发信只连接管理员自己配置的 SMTP 服务器，不经任何第三方中转。
 - **信息确认链接**：每位同学一个随机令牌（`confirm_recipients.token`），只能看到并修改自己那一行；「姓名」列与「学号」列在服务端强制以原值为准，改了也会被还原；未设置的规则、超长内容、非法格式都会被服务端拒绝并返回明确原因；删除确认事项后所有旧链接立即失效（404）。

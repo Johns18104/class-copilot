@@ -1,7 +1,7 @@
 /**
  * 数据访问层（Repository）。
- * 目前只有 SQLite 适配器；WorkBuddy 云托管适配器（PostgreSQL 函数）会在后续版本
- * 按同一组方法实现，路由层只依赖这些方法，不直接写 SQL。
+ * 数据目前存在 SQLite（DATA_DIR/class-copilot.db）；上传文件走 server/storage.js 的存储适配器
+ * （默认本地磁盘，可切 S3 兼容对象存储）。路由层只依赖这些方法，不直接写 SQL。
  */
 import crypto from 'node:crypto';
 import { newPublicId } from './security.js';
@@ -22,6 +22,12 @@ export function createStore(db) {
   const store = {
     now,
     raw: db,
+
+    /** 健康检查用：数据库能否正常查询 */
+    ping() {
+      const row = db.prepare('SELECT 1 AS ok').get();
+      return !!(row && row.ok === 1);
+    },
 
     tx(fn) {
       db.exec('BEGIN IMMEDIATE');
