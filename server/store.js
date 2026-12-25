@@ -5,6 +5,7 @@
  */
 import crypto from 'node:crypto';
 import { newPublicId } from './security.js';
+import { materialDefaultStatuses, materialDefaultKey } from './material.js';
 
 export function createStore(db) {
   const now = () => new Date().toISOString();
@@ -389,6 +390,190 @@ export function createStore(db) {
     /** 执行器拉取任务时累计尝试次数 */
     bumpNotifyAttempts(id) {
       db.prepare('UPDATE notify_jobs SET attempts = attempts + 1 WHERE id = ?').run(id);
+    },
+
+    /* ---------------- 纸质材料收发统计 ---------------- */
+    /** 到时自动关闭：把已到点的任务置为 closed */
+    expireMaterialTasks(classId) {
+      const t = now();
+      const r = db.prepare(
+        `UPDATE material_tasks SET state = 'closed', closed_at = ?
+         WHERE class_id = ? AND state = 'open' AND auto_close_at IS NOT NULL AND auto_close_at <> '' AND auto_close_at <= ?`
+      ).run(t, classId, t);
+      return Number(r.changes);
+    },
+    createMaterialTask({ classId, type, title, notice = '', deadline = '', autoCloseAt = null }) {
+      return store.tx(() => {
+        const r = db.prepare(
+          `INSERT INTO material_tasks (class_id, type, title, notice, deadline, state, auto_close_at, created_at)
+           VALUES (?,?,?,?,?, 'open', ?, ?)`
+        ).run(classId, type, title, notice, deadline, autoCloseAt || null, now());
+        const taskId = Number(r.lastInsertRowid);
+        const insStatus = db.prepare(
+          'INSERT INTO material_statuses (task_id, status_key, label, color, is_done, builtin, sort_no) VALUES (?,?,?,?,?,?,?)'
+        );
+        materialDefaultStatuses(type).forEach((s, i) => {
+          insStatus.run(taskId, s.key, s.label, s.color, s.isDone ? 1 : 0, 1, i);
+        });
+        // 新建任务时把当前在册名单快照成「任务名单」，之后全班名单变化不影响这个任务
+        db.prepare(
+          'INSERT OR IGNORE INTO material_task_roster (task_id, roster_id, sort_no) SELECT ?, id, id FROM roster WHERE class_id = ? AND active = 1'
+        ).run(taskId, classId);
+        return taskId;
+      });
+    },
+    listMaterialTasks(classId) {
+      return db.prepare(`
+        SELECT t.*,
+          (SELECT COUNT(*) FROM material_task_roster tr WHERE tr.task_id = t.id) AS roster_n,
+          (SELECT COUNT(*) FROM material_marks m JOIN material_task_roster tr
+             ON tr.task_id = m.task_id AND tr.roster_id = m.roster_id
+             WHERE m.task_id = t.id) AS marked
+        FROM material_tasks t
+        WHERE t.class_id = ?
+        ORDER BY (t.pinned_at IS NULL), t.pinned_at DESC, (t.state <> 'open'), t.created_at DESC, t.id DESC
+      `).all(classId);
+    },
+    getMaterialTask(classId, taskId) {
+      return db.prepare('SELECT * FROM material_tasks WHERE id = ? AND class_id = ?').get(taskId, classId) || null;
+    },
+    updateMaterialTask(classId, taskId, fields) {
+      const keys = Object.keys(fields);
+      if (!keys.length) return 0;
+      const sets = keys.map((k) => `${k} = ?`).join(', ');
+      const r = db.prepare(`UPDATE material_tasks SET ${sets} WHERE id = ? AND class_id = ?`)
+        .run(...keys.map((k) => fields[k]), taskId, classId);
+      return Number(r.changes);
+    },
+    deleteMaterialTask(classId, taskId) {
+      const r = db.prepare('DELETE FROM material_tasks WHERE id = ? AND class_id = ?').run(taskId, classId);
+      return Number(r.changes);
+    },
+    resetMaterialMarks(taskId) {
+      const r = db.prepare('DELETE FROM material_marks WHERE task_id = ?').run(taskId);
+      return Number(r.changes);
+    },
+
+    listMaterialStatuses(taskId) {
+      return db.prepare(
+        'SELECT id, status_key AS key, label, color, is_done AS isDone, builtin, sort_no AS sortNo FROM material_statuses WHERE task_id = ? ORDER BY sort_no, id'
+      ).all(taskId).map((s) => ({ ...s, isDone: !!s.isDone, builtin: !!s.builtin }));
+    },
+    getMaterialStatus(taskId, statusId) {
+      const row = db.prepare(
+        'SELECT id, task_id AS taskId, status_key AS key, label, color, is_done AS isDone, builtin, sort_no AS sortNo FROM material_statuses WHERE task_id = ? AND id = ?'
+      ).get(taskId, statusId);
+      return row ? { ...row, isDone: !!row.isDone, builtin: !!row.builtin } : null;
+    },
+    addMaterialStatus(taskId, { key, label, color, isDone = false }) {
+      const max = Number(db.prepare('SELECT COALESCE(MAX(sort_no), -1) AS m FROM material_statuses WHERE task_id = ?').get(taskId).m);
+      const r = db.prepare(
+        'INSERT INTO material_statuses (task_id, status_key, label, color, is_done, builtin, sort_no) VALUES (?,?,?,?,?,0,?)'
+      ).run(taskId, key, label, color, isDone ? 1 : 0, max + 1);
+      return Number(r.lastInsertRowid);
+    },
+    updateMaterialStatus(taskId, statusId, { label, color, isDone = false }) {
+      const r = db.prepare(
+        'UPDATE material_statuses SET label = ?, color = ?, is_done = ? WHERE task_id = ? AND id = ? AND builtin = 0'
+      ).run(label, color, isDone ? 1 : 0, taskId, statusId);
+      return Number(r.changes);
+    },
+    /** 删除自定义状态：收集/发放把标了它的同学回落默认状态；其他直接清掉标记（回到未标记） */
+    deleteMaterialStatus(taskId, statusId, fallbackStatusId = null) {
+      return store.tx(() => {
+        let cleared = 0;
+        if (fallbackStatusId) {
+          const r = db.prepare('UPDATE material_marks SET status_id = ? WHERE task_id = ? AND status_id = ?').run(fallbackStatusId, taskId, statusId);
+          cleared = Number(r.changes);
+        } else {
+          const r = db.prepare('DELETE FROM material_marks WHERE task_id = ? AND status_id = ?').run(taskId, statusId);
+          cleared = Number(r.changes);
+        }
+        db.prepare('DELETE FROM material_statuses WHERE task_id = ? AND id = ? AND builtin = 0').run(taskId, statusId);
+        return cleared;
+      });
+    },
+
+    materialTaskRosterIds(taskId) {
+      return db.prepare('SELECT roster_id AS rosterId FROM material_task_roster WHERE task_id = ? ORDER BY sort_no, roster_id').all(taskId).map((r) => r.rosterId);
+    },
+    isMaterialTaskRoster(taskId, rosterId) {
+      return !!db.prepare('SELECT 1 AS x FROM material_task_roster WHERE task_id = ? AND roster_id = ?').get(taskId, rosterId);
+    },
+    /** 整体替换某任务的名单：被移出的同学在该任务下的点选记录一并清除 */
+    setMaterialTaskRoster(classId, taskId, rosterIds) {
+      return store.tx(() => {
+        const rows = db.prepare('SELECT id FROM roster WHERE class_id = ? AND active = 1 ORDER BY id').all(classId);
+        const allowed = new Set(rows.map((r) => r.id));
+        const next = [...new Set(rosterIds.map(Number).filter((n) => allowed.has(n)))].sort((a, b) => a - b);
+        const prev = new Set(store.materialTaskRosterIds(taskId));
+        const nextSet = new Set(next);
+        const delMark = db.prepare('DELETE FROM material_marks WHERE task_id = ? AND roster_id = ?');
+        for (const rid of prev) {
+          if (!nextSet.has(rid)) delMark.run(taskId, rid);
+        }
+        db.prepare('DELETE FROM material_task_roster WHERE task_id = ?').run(taskId);
+        const ins = db.prepare('INSERT INTO material_task_roster (task_id, roster_id, sort_no) VALUES (?,?,?)');
+        next.forEach((rid, i) => ins.run(taskId, rid, i));
+        return next.length;
+      });
+    },
+    /** 恢复为全班名单（当前在册） */
+    restoreMaterialTaskRoster(classId, taskId) {
+      return store.tx(() => {
+        const all = db.prepare('SELECT id FROM roster WHERE class_id = ? AND active = 1 ORDER BY id').all(classId).map((r) => r.id);
+        const allSet = new Set(all);
+        const prev = store.materialTaskRosterIds(taskId);
+        const delMark = db.prepare('DELETE FROM material_marks WHERE task_id = ? AND roster_id = ?');
+        for (const rid of prev) {
+          if (!allSet.has(rid)) delMark.run(taskId, rid);
+        }
+        db.prepare('DELETE FROM material_task_roster WHERE task_id = ?').run(taskId);
+        const ins = db.prepare('INSERT INTO material_task_roster (task_id, roster_id, sort_no) VALUES (?,?,?)');
+        all.forEach((rid, i) => ins.run(taskId, rid, i));
+        return all.length;
+      });
+    },
+    setMaterialMark({ taskId, rosterId, statusId, operator = '' }) {
+      const t = now();
+      db.prepare(
+        `INSERT INTO material_marks (task_id, roster_id, status_id, operator, updated_at)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(task_id, roster_id) DO UPDATE SET status_id = excluded.status_id, operator = excluded.operator, updated_at = excluded.updated_at`
+      ).run(taskId, rosterId, statusId, operator, t);
+      return { rosterId, statusId, operator, updatedAt: t };
+    },
+    /** 任务详情：状态 + 同学及其「有效状态」（未点选：收集/发放落默认状态，其他为 null） */
+    getMaterialTaskDetail(classId, taskId) {
+      const task = store.getMaterialTask(classId, taskId);
+      if (!task) return null;
+      const statuses = store.listMaterialStatuses(taskId);
+      const defKey = materialDefaultKey(task.type);
+      const def = defKey ? statuses.find((s) => s.key === defKey) : null;
+      const defaultStatusId = def ? def.id : null;
+      const valid = new Set(statuses.map((s) => s.id));
+      const rows = db.prepare(`
+        SELECT tr.roster_id AS rosterId, r.name, r.student_no AS studentNo,
+               m.status_id AS markStatusId, m.operator, m.updated_at AS updatedAt
+        FROM material_task_roster tr
+        JOIN roster r ON r.id = tr.roster_id
+        LEFT JOIN material_marks m ON m.task_id = tr.task_id AND m.roster_id = tr.roster_id
+        WHERE tr.task_id = ?
+        ORDER BY tr.sort_no, r.id
+      `).all(taskId);
+      const students = rows.map((r) => {
+        const marked = r.markStatusId !== null && r.markStatusId !== undefined && valid.has(r.markStatusId);
+        return {
+          rosterId: r.rosterId,
+          name: r.name,
+          studentNo: r.studentNo || '',
+          statusId: marked ? r.markStatusId : defaultStatusId,
+          marked,
+          operator: marked ? (r.operator || '') : '',
+          updatedAt: marked ? (r.updatedAt || null) : null,
+        };
+      });
+      return { task, statuses, students, defaultStatusId };
     },
 
     /* ---------------- 审计日志 ---------------- */

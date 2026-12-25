@@ -6,6 +6,7 @@ import { hashPassword, verifyPassword, passwordProblem, newSessionToken, sha256H
 import { parseRosterText } from './roster.js';
 import { buildZip, safeName } from './zip.js';
 import { defaultMessage, emailSubject, testEmailSubject, testEmailMessage, mailFooter, studentLink, mapNotifyJob, platformInfo } from './notify.js';
+import { MATERIAL_COLORS, MATERIAL_TYPES, materialDefaultKey, materialRemindText } from './material.js';
 
 const COOKIE_NAME = 'cc_session';
 const STUDENT_COOKIE = 'cc_stu';
@@ -184,6 +185,69 @@ export function createApi({ store, config, limiters, version }) {
   }
   function extAllowedForTask(task, ext) {
     return String(task.allow_types || '').split(',').some((k) => FILE_TYPES[k]?.exts.includes(ext));
+  }
+
+  /* ---------- 纸质材料收发统计：辅助 ---------- */
+  function materialColor(v) {
+    const c = String(v || 'slate');
+    if (!MATERIAL_COLORS.includes(c)) fail(400, '颜色不在可选范围内');
+    return c;
+  }
+  function mapMaterialTask(t) {
+    const meta = MATERIAL_TYPES[t.type] || MATERIAL_TYPES.other;
+    return {
+      id: t.id,
+      type: t.type,
+      typeLabel: meta.label,
+      title: t.title,
+      notice: t.notice || '',
+      deadline: t.deadline || '',
+      state: t.state,
+      pinned: !!t.pinned_at,
+      autoCloseAt: t.auto_close_at || null,
+      createdAt: t.created_at,
+      closedAt: t.closed_at || null,
+      rosterN: Number(t.roster_n ?? t.rosterN ?? 0),
+      marked: Number(t.marked ?? 0),
+    };
+  }
+  function materialTask(ctx, classId) {
+    store.expireMaterialTasks(classId);
+    const id = Number(ctx.params.id);
+    if (!Number.isInteger(id) || id <= 0) fail(404, '任务不存在或已被删除');
+    const task = store.getMaterialTask(classId, id);
+    if (!task) fail(404, '任务不存在或已被删除');
+    return task;
+  }
+  function materialDetailPayload(classId, taskId) {
+    const d = store.getMaterialTaskDetail(classId, taskId);
+    if (!d) fail(404, '任务不存在或已被删除');
+    const marked = d.students.filter((x) => x.marked).length;
+    return {
+      task: mapMaterialTask({ ...d.task, roster_n: d.students.length, marked }),
+      statuses: d.statuses,
+      students: d.students,
+      defaultStatusId: d.defaultStatusId,
+    };
+  }
+  function parseMaterialAutoClose(b) {
+    if (b.closeMode !== 'auto') return null;
+    if (!b.autoCloseAt) fail(400, '请选择自动关闭时间，或改回手动关闭');
+    const d = new Date(b.autoCloseAt);
+    if (Number.isNaN(d.getTime())) fail(400, '自动关闭时间格式不正确');
+    if (d.getTime() <= Date.now() - 60000) fail(400, '自动关闭时间需要晚于现在');
+    return d.toISOString();
+  }
+  function materialDefaultStatusId(taskId, type) {
+    const key = materialDefaultKey(type);
+    if (!key) return null;
+    const st = store.listMaterialStatuses(taskId).find((s) => s.key === key);
+    return st ? st.id : null;
+  }
+  function materialPublicClass(ctx) {
+    const cls = store.getClassByPublicId(ctx.params.publicId);
+    if (!cls) fail(404, '班级入口不存在，请向班长确认链接');
+    return cls;
   }
 
   function extraCookies(ctx, token, maxAgeSec) {
@@ -738,6 +802,269 @@ export function createApi({ store, config, limiters, version }) {
         headers: attachmentHeaders('zip', `${safeName(task.title, '收集任务')}-提交汇总.zip`),
         body: zip,
       };
+    },
+
+    /* ================= 纸质材料收发统计 · 管理员 ================= */
+
+    'GET /api/material/panel': async (ctx) => {
+      const u = requireUser(ctx);
+      store.expireMaterialTasks(u.classId);
+      const tasks = store.listMaterialTasks(u.classId).map(mapMaterialTask);
+      let taskId = Number(ctx.url.searchParams.get('taskId') || 0) || null;
+      if (!taskId || !tasks.some((t) => t.id === taskId)) taskId = tasks.length ? tasks[0].id : null;
+      const detail = taskId ? materialDetailPayload(u.classId, taskId) : null;
+      const rosterIds = taskId ? store.materialTaskRosterIds(taskId) : [];
+      return {
+        ok: true,
+        tasks,
+        taskId,
+        detail,
+        roster: store.listRoster(u.classId).map((r) => ({ id: r.id, name: r.name, studentNo: r.studentNo || '' })),
+        rosterIds,
+        settings: store.getClassSettings(u.classId),
+        colors: MATERIAL_COLORS,
+        types: Object.values(MATERIAL_TYPES).map((t) => ({ key: t.key, label: t.label, doneLabel: t.doneLabel, pendingWord: t.pendingWord })),
+      };
+    },
+
+    'POST /api/material/tasks': async (ctx) => {
+      const u = requireUser(ctx);
+      const b = ctx.body || {};
+      const type = String(b.type || 'collect');
+      if (!MATERIAL_TYPES[type]) fail(400, '任务类型只能是 收集 / 发放 / 其他');
+      const title = str(b.title, 80);
+      if (!title) fail(400, '请填写任务名称');
+      const notice = str(b.notice, 500);
+      const deadline = str(b.deadline, 60);
+      const autoCloseAt = parseMaterialAutoClose(b);
+      if (store.rosterCount(u.classId) === 0) fail(400, '班级名单还是空的，请先到「班级名单」导入同学名单');
+      const taskId = store.createMaterialTask({
+        classId: u.classId, type, title, notice, deadline, autoCloseAt,
+      });
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.task.create',
+        `新建纸质材料任务「${title}」（${MATERIAL_TYPES[type].label}）`);
+      return { ok: true, taskId };
+    },
+
+    'PATCH /api/material/tasks/:id': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const b = ctx.body || {};
+      if ('type' in b && String(b.type) !== task.type) fail(400, '任务类型创建后不能修改');
+      const fields = {};
+      const changes = [];
+      if ('title' in b) {
+        const title = str(b.title, 80);
+        if (!title) fail(400, '任务名称不能为空');
+        fields.title = title; changes.push('名称');
+      }
+      if ('notice' in b) { fields.notice = str(b.notice, 500); changes.push('说明'); }
+      if ('deadline' in b) { fields.deadline = str(b.deadline, 60); changes.push('截止时间'); }
+      if ('closeMode' in b || 'autoCloseAt' in b) {
+        const mode = b.closeMode === 'auto' ? 'auto' : 'manual';
+        fields.auto_close_at = parseMaterialAutoClose({ closeMode: mode, autoCloseAt: b.autoCloseAt });
+        changes.push(mode === 'auto' ? '改为到时自动关闭' : '改为手动关闭');
+      }
+      if (!Object.keys(fields).length) fail(400, '没有要修改的内容');
+      store.updateMaterialTask(u.classId, task.id, fields);
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.task.update', `任务「${task.title}」：修改${changes.join('、')}`);
+      return { ok: true };
+    },
+
+    'DELETE /api/material/tasks/:id': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      if (!store.deleteMaterialTask(u.classId, task.id)) fail(404, '任务不存在或已被删除');
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.task.delete', `删除任务「${task.title}」及其状态与点选记录`);
+      return { ok: true };
+    },
+
+    'POST /api/material/tasks/:id/state': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const state = String((ctx.body || {}).state || '');
+      if (!['open', 'closed'].includes(state)) fail(400, '状态只能是 open 或 closed');
+      const fields = { state, closed_at: state === 'closed' ? store.now() : null };
+      // 手动重新开启已到期的任务时，自动清掉过期时间（与旧看板一致）
+      if (state === 'open' && task.auto_close_at && task.auto_close_at <= store.now()) fields.auto_close_at = null;
+      store.updateMaterialTask(u.classId, task.id, fields);
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.task.state', `任务「${task.title}」：${state === 'closed' ? '关闭' : '重新开启'}`);
+      return { ok: true };
+    },
+
+    'POST /api/material/tasks/:id/pin': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const pinned = !!(ctx.body || {}).pinned;
+      store.updateMaterialTask(u.classId, task.id, { pinned_at: pinned ? store.now() : null });
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.task.pin', `任务「${task.title}」：${pinned ? '置顶' : '取消置顶'}`);
+      return { ok: true };
+    },
+
+    'POST /api/material/tasks/:id/reset': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const n = store.resetMaterialMarks(task.id);
+      const meta = MATERIAL_TYPES[task.type] || MATERIAL_TYPES.other;
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.task.reset',
+        `清空任务「${task.title}」的点选记录（${n} 条），同学回到「${meta.pendingWord}」`);
+      return { ok: true, cleared: n };
+    },
+
+    'POST /api/material/tasks/:id/statuses': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const b = ctx.body || {};
+      const label = str(b.label, 20);
+      if (!label) fail(400, '请填写状态名称');
+      const color = materialColor(b.color);
+      const isDone = task.type === 'other' ? false : !!b.isDone;
+      const key = 'c_' + crypto.randomBytes(5).toString('hex');
+      const id = store.addMaterialStatus(task.id, { key, label, color, isDone });
+      const meta = MATERIAL_TYPES[task.type] || MATERIAL_TYPES.other;
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.status.add',
+        `为任务「${task.title}」新增状态「${label}」${isDone ? `（${meta.doneLabel}）` : ''}`);
+      return { ok: true, id };
+    },
+
+    'PATCH /api/material/tasks/:id/statuses/:sid': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const sid = Number(ctx.params.sid);
+      const st = Number.isInteger(sid) ? store.getMaterialStatus(task.id, sid) : null;
+      if (!st) fail(404, '状态不存在或已被删除');
+      if (st.builtin) fail(400, '默认状态不可修改、不可删除');
+      const b = ctx.body || {};
+      const label = str(b.label, 20);
+      if (!label) fail(400, '状态名称不能为空');
+      const color = materialColor(b.color ?? st.color);
+      const isDone = task.type === 'other' ? false : (('isDone' in b) ? !!b.isDone : st.isDone);
+      store.updateMaterialStatus(task.id, sid, { label, color, isDone });
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.status.update', `修改任务「${task.title}」的状态「${st.label}」→「${label}」`);
+      return { ok: true };
+    },
+
+    'DELETE /api/material/tasks/:id/statuses/:sid': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const sid = Number(ctx.params.sid);
+      const st = Number.isInteger(sid) ? store.getMaterialStatus(task.id, sid) : null;
+      if (!st) fail(404, '状态不存在或已被删除');
+      if (st.builtin) fail(400, '默认状态不可修改、不可删除');
+      if (task.type === 'other' && store.listMaterialStatuses(task.id).length <= 1) {
+        fail(400, '至少保留一个状态，最后一个状态不能删除');
+      }
+      const fallback = task.type === 'other' ? null : materialDefaultStatusId(task.id, task.type);
+      const n = store.deleteMaterialStatus(task.id, st.id, fallback);
+      const meta = MATERIAL_TYPES[task.type] || MATERIAL_TYPES.other;
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.status.delete',
+        `删除任务「${task.title}」的状态「${st.label}」` + (fallback ? `，${n} 位同学回到「${meta.pendingWord}」` : ''));
+      return { ok: true, affected: n };
+    },
+
+    'PUT /api/material/tasks/:id/roster': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const b = ctx.body || {};
+      const ids = Array.isArray(b.rosterIds) ? b.rosterIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+      if (!ids.length) fail(400, '该任务的名单不能为空');
+      const n = store.setMaterialTaskRoster(u.classId, task.id, ids);
+      if (!n) fail(400, '该任务的名单不能为空');
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.roster.update', `调整任务「${task.title}」的名单为 ${n} 人`);
+      return { ok: true, count: n };
+    },
+
+    'POST /api/material/tasks/:id/roster/restore': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const n = store.restoreMaterialTaskRoster(u.classId, task.id);
+      if (!n) fail(400, '班级名单还是空的');
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.roster.restore', `任务「${task.title}」名单恢复为全班名单（${n} 人）`);
+      return { ok: true, count: n };
+    },
+
+    'GET /api/material/tasks/:id/remind': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = materialTask(ctx, u.classId);
+      const d = store.getMaterialTaskDetail(u.classId, task.id);
+      const rawIds = String(ctx.url.searchParams.get('statusIds') || '')
+        .split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+      const wanted = d.statuses.filter((s) => rawIds.includes(s.id));
+      if (!wanted.length) fail(400, '请至少勾选一个要提醒的状态');
+      const groups = wanted.map((s) => ({
+        statusId: s.id,
+        label: s.label,
+        names: d.students.filter((st) => st.statusId === s.id).map((st) => st.name),
+      }));
+      const settings = store.getClassSettings(u.classId);
+      const out = materialRemindText({
+        type: task.type, title: task.title, groups, groupName: settings.wechatGroup || '',
+      });
+      return { ok: true, ...out, groups };
+    },
+
+    /* ================= 纸质材料收发统计 · 班委端（免登录，按班级公开编号） ================= */
+
+    'GET /api/m/:publicId': async (ctx) => {
+      const cls = materialPublicClass(ctx);
+      store.expireMaterialTasks(cls.id);
+      const tasks = store.listMaterialTasks(cls.id)
+        .filter((t) => t.state === 'open')
+        .map((t) => ({
+          id: t.id,
+          type: t.type,
+          typeLabel: (MATERIAL_TYPES[t.type] || MATERIAL_TYPES.other).label,
+          title: t.title,
+          pinned: !!t.pinned_at,
+        }));
+      return { ok: true, className: cls.name, school: cls.school || '', publicId: cls.public_id, tasks };
+    },
+
+    'GET /api/m/:publicId/board': async (ctx) => {
+      const cls = materialPublicClass(ctx);
+      store.expireMaterialTasks(cls.id);
+      const taskId = Number(ctx.url.searchParams.get('taskId'));
+      if (!Number.isInteger(taskId) || taskId <= 0) fail(400, '缺少任务编号');
+      const task = store.getMaterialTask(cls.id, taskId);
+      if (!task) fail(404, '任务不存在或已删除');
+      if (task.state !== 'open') fail(409, '任务已关闭');
+      const d = store.getMaterialTaskDetail(cls.id, taskId);
+      const meta = MATERIAL_TYPES[task.type] || MATERIAL_TYPES.other;
+      return {
+        ok: true,
+        board: {
+          task: {
+            id: task.id,
+            type: task.type,
+            typeLabel: meta.label,
+            title: task.title,
+            notice: task.notice || '',
+            deadline: task.deadline || '',
+            autoCloseAt: task.auto_close_at || null,
+            state: task.state,
+          },
+          statuses: d.statuses,
+          students: d.students,
+          defaultStatusId: d.defaultStatusId,
+        },
+      };
+    },
+
+    'POST /api/m/:publicId/tasks/:taskId/mark': async (ctx) => {
+      const cls = materialPublicClass(ctx);
+      store.expireMaterialTasks(cls.id);
+      const taskId = Number(ctx.params.taskId);
+      const task = Number.isInteger(taskId) && taskId > 0 ? store.getMaterialTask(cls.id, taskId) : null;
+      if (!task) fail(404, '任务不存在或已删除');
+      if (task.state !== 'open') fail(409, '任务已关闭，不能再修改状态');
+      const b = ctx.body || {};
+      const rosterId = Number(b.rosterId);
+      const statusId = Number(b.statusId);
+      if (!Number.isInteger(rosterId) || !Number.isInteger(statusId)) fail(400, '参数不正确');
+      if (!store.isMaterialTaskRoster(taskId, rosterId)) fail(400, '这位同学不在该任务的名单里，请刷新页面重试');
+      if (!store.getMaterialStatus(taskId, statusId)) fail(400, '这个状态不存在，请刷新页面重试');
+      const mark = store.setMaterialMark({ taskId, rosterId, statusId, operator: str(b.operator, 30) });
+      return { ok: true, mark };
     },
 
     /* ================= 文档在线收集 · 同学端（免登录，选名字） ================= */

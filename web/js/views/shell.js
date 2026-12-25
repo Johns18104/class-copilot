@@ -2,11 +2,12 @@ import { api } from '../api.js';
 import { h, mount, toast, fmtTime, openModal } from '../ui.js';
 import { openJobCreated } from '../notify-ui.js';
 import { renderCollect } from './collect.js';
+import { renderMaterial } from './material.js';
 
 const TABS = [
   { id: 'overview', label: '总览' },
   { id: 'collect', label: '文档收集' },
-  { id: 'board', label: '纸质看板', soon: true },
+  { id: 'material', label: '纸质材料收发统计' },
   { id: 'mail', label: '邮件通知', soon: true },
   { id: 'treehole', label: '匿名树洞', soon: true },
   { id: 'namecheck', label: '名单核查', soon: true },
@@ -16,7 +17,6 @@ const TABS = [
 ];
 
 const SOON_DESC = {
-  board: '班委在手机上点选「已交 / 未交」，多人实时协作。',
   mail: '邮件直达同学邮箱，逐人唯一链接确认信息。',
   treehole: '同学匿名提建议，自动通知班长，可选展示班级墙。',
   namecheck: '截图、文本或 Excel 识别人名，对照名单看谁没交。',
@@ -37,6 +37,17 @@ const ACTION_LABELS = {
   'notify.cancel': '取消通知任务',
   'notify.claim': 'WorkBuddy 拉取通知',
   'notify.receipt': 'WorkBuddy 写回回执',
+  'material.task.create': '新建纸质材料任务',
+  'material.task.update': '修改纸质材料任务',
+  'material.task.delete': '删除纸质材料任务',
+  'material.task.state': '开启 / 关闭纸质材料任务',
+  'material.task.pin': '置顶 / 取消置顶纸质材料任务',
+  'material.task.reset': '重置纸质材料任务',
+  'material.status.add': '新增任务状态',
+  'material.status.update': '修改任务状态',
+  'material.status.delete': '删除任务状态',
+  'material.roster.update': '调整任务名单',
+  'material.roster.restore': '任务名单恢复全班',
 };
 
 export function normalizeTab(tab) {
@@ -87,6 +98,7 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
 
   if (current.soon) renderSoon(content, current);
   else if (tab === 'collect') renderCollect(content, { cls, sub });
+  else if (tab === 'material') renderMaterial(content, { cls, sub });
   else if (tab === 'roster') renderRoster(content);
   else if (tab === 'audit') renderAudit(content);
   else if (tab === 'settings') renderSettings(content, { me, cls });
@@ -129,8 +141,8 @@ async function renderOverview(el, { me, cls }) {
 
     const roadmap = h('div', { class: 'panel' },
       h('h2', { text: '接下来上线的模块' }),
-      h('p', { class: 'desc', text: '底座、「文档收集」和「一键提醒（WorkBuddy 发微信）」已经上线；其余业务模块会按里程碑陆续接进来。' }),
-      h('div', { class: 'soon-box' }, '纸质看板 · 邮件通知 · 匿名树洞 · 名单核查 · 邮箱通知（WorkBuddy AI 邮箱）')
+      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计已经上线；其余业务模块会按里程碑陆续接进来。' }),
+      h('div', { class: 'soon-box' }, '邮件通知 · 匿名树洞 · 名单核查 · 本地桥（可选）')
     );
 
     mount(el, header, stats, roadmap, recent);
@@ -201,7 +213,7 @@ async function renderRoster(el) {
   mount(el,
     h('div', { class: 'panel' },
       h('div', { class: 'row row-between' },
-        h('div', {}, h('h2', { text: '班级名单' }), h('p', { class: 'desc', text: '后续所有收集、看板、通知模块都共用这份名单。' })),
+        h('div', {}, h('h2', { text: '班级名单' }), h('p', { class: 'desc', text: '所有收集、纸质材料收发统计、通知模块都共用这份名单。' })),
         countEl
       ),
       listWrap
