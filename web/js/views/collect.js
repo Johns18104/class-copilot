@@ -475,7 +475,7 @@ function showJobCreated(body, close, job, autoOpen) {
     h('p', { class: 'desc', text: `已交给本机 WorkBuddy：打开微信群「${job.groupName}」，真实 @ ${names}，发送正文。执行完成后回执会自动显示在下方「通知记录」里。` }),
     autoOpen
       ? h('div', { class: 'notice notice-info' },
-          '如果浏览器弹出「要打开 WorkBuddy 吗？」，点「允许」。WorkBuddy 打开后如果只是把指令填进了输入框，按一下回车它就开始干活；没有反应就点下面的按钮再试一次，或者「复制指令」后到 WorkBuddy 对话里粘贴。')
+          '如果浏览器弹出「要打开 WorkBuddy 吗？」，点「允许」。如果 WorkBuddy 已经开着，系统可能只把窗口提到前台、不新建会话：这时点下面的「复制指令」，切到 WorkBuddy 任意对话粘贴并发送，它就会开始执行。')
       : h('div', { class: 'notice notice-info' }, '指令已复制。切到本机 WorkBuddy，新开一个对话粘贴并回车即可。'),
     h('div', { class: 'action-row' },
       job.deepLink ? h('a', { class: 'btn btn-primary', href: job.deepLink }, '打开 WorkBuddy') : null,
