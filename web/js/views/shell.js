@@ -154,7 +154,7 @@ async function renderOverview(el, { me, cls }) {
     const roadmap = h('div', { class: 'panel' },
       h('h2', { text: '接下来上线的模块' }),
       h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计、邮件通知已经上线；其余业务模块会按里程碑陆续接进来。' }),
-      h('div', { class: 'soon-box' }, '匿名树洞 · 名单核查 · 本地桥（可选）')
+      h('div', { class: 'soon-box' }, '匿名树洞 · 名单核查')
     );
 
     mount(el, header, stats, roadmap, recent);
