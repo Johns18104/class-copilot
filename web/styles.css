@@ -484,6 +484,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; justif
 .modal .desc { font-size: 13px; color: var(--text-2); margin: 0 0 12px; }
 .modal .action-row { justify-content: flex-end; margin-top: 14px; }
 .modal .notice:last-of-type { margin-bottom: 0; }
+.copy-fallback { margin: 10px 0 4px; }
+.manual-copy { width: 100%; margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; }
 
 .hint { font-size: 12px; color: var(--text-3); margin-top: 5px; }
 .notice { border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.6; margin: 10px 0 14px; border: 1px solid var(--line); }

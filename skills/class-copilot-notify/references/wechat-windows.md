@@ -12,7 +12,12 @@ Windows 没有统一的微信命令行接口，走**截图 + 鼠标键盘 UI 自
   powershell -NoProfile -ExecutionPolicy Bypass -File "<skillDir>\scripts\win-shot.ps1" -Out "$env:TEMP\class-copilot-notify\01-group.png" -Activate
   ```
 
-  - 成功输出 `OK <路径> <宽>x<高>`；找不到微信主窗口输出 `WINDOW_NOT_FOUND`（先确认微信已启动；实在不行再加 `-Full` 退回全屏截图，但更费 token）。
+  - 输出首个词：
+    - `OK <路径> <宽>x<高>`：已裁剪到微信窗口，**可以拿来做核对**；
+    - `WINDOW_HIDDEN`：微信最小化或在托盘里，脚本不会输出整屏图。先点任务栏/托盘图标把微信主窗口恢复显示，再重试一次；仍不行在汇报里说明，不要反复重试；
+    - `WINDOW_NOT_FOUND`：微信进程没启动，停下写回 `failed`（detail：「微信电脑版未运行」）并汇报；
+    - `OK_FULL <路径> <宽>x<高>`：整屏图（只有手动加 `-Full` 或系统 UI 自动化不可用时才会出现）。整屏图更贵、左侧列表可能看不清，只作应急；拿到 `OK_FULL` 时汇报里必须说明「这张是整屏图」，不要假装是微信窗口截图。
+  - 不要把 `-Full` 当成 `WINDOW_HIDDEN` 的默认替代：托盘状态下的整屏图里根本看不到微信内容。
   - 如果被执行器安全策略 / 防病毒软件拦截（例如提示「脚本包含恶意内容」）：**不要关闭杀毒软件，也不要自行加白名单或改写脚本绕过**；停下，写回 `failed` 回执（detail：「截图脚本被安全软件拦截」），在汇报里贴上报错原文，由用户决定怎么处理。
   - 每张图都看得到窗口顶部群名和输入框，不需要另行截全屏或分区域。
 - 激活 / 按键 / 剪贴板：PowerShell `Set-Clipboard -Value '文本'`、`(New-Object -ComObject WScript.Shell).AppActivate(...)`、`SendKeys` 的 `Ctrl+F` / `Ctrl+V` / `{ENTER}`。中文正文和姓名优先剪贴板粘贴；微信 4.x 的搜索框偶尔吃不到 `Ctrl+V`，按第 1 步的兜底处理。

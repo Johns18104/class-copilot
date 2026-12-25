@@ -332,7 +332,10 @@ function jobRow(job, onChanged) {
       job.deepLink ? h('a', { class: 'btn btn-ghost btn-sm', href: job.deepLink }, '重新打开 WorkBuddy') : null,
       job.prompt ? h('button', {
         class: 'btn btn-ghost btn-sm', type: 'button',
-        onClick: async () => toast(await copyText(job.prompt) ? '指令已复制，可粘贴到 WorkBuddy 发送' : '复制失败'),
+        onClick: async () => {
+          if (await copyText(job.prompt)) return toast('指令已复制，可粘贴到 WorkBuddy 发送');
+          showManualCopy(job.prompt);
+        },
       }, '复制指令') : null,
       h('button', {
         class: 'btn btn-danger-ghost btn-sm', type: 'button',
@@ -438,10 +441,6 @@ async function openRemind(cls, task, unsubmitted, reload) {
         return;
       }
       reload();
-      if (!autoOpen && res.job.prompt) {
-        const ok = await copyText(res.job.prompt);
-        toast(ok ? '指令已复制，粘贴到 WorkBuddy 即可执行' : '复制失败，请点「复制指令」手动复制');
-      }
       showJobCreated(body, close, res.job, autoOpen);
     }
 
@@ -468,24 +467,61 @@ async function openRemind(cls, task, unsubmitted, reload) {
   });
 }
 
+/** 自动复制被浏览器拦下时的兜底：给一个已选中的文本框，手动 Ctrl/⌘+C */
+function showManualCopy(text) {
+  openModal((body, close) => {
+    const ta = h('textarea', { class: 'manual-copy', rows: '7', readonly: '' });
+    ta.value = text || '';
+    mount(body,
+      h('h2', { text: '自动复制被浏览器拦了' }),
+      h('p', { class: 'desc', text: '刚才浏览器弹的「要打开 WorkBuddy 吗」确认框会抢走页面焦点，导致自动复制失败。下面已选中指令全文，按 Ctrl/⌘+C 复制；或者关掉确认框后回到页面再点一次「复制指令」。' }),
+      ta,
+      h('div', { class: 'action-row' },
+        h('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, '关闭')
+      )
+    );
+    setTimeout(() => { ta.focus(); ta.select(); }, 30);
+  });
+}
+
 function showJobCreated(body, close, job, autoOpen) {
   const names = job.targets.map((t) => t.name).join('、');
+  const prompt = job.prompt || '';
+
+  const ta = h('textarea', { class: 'manual-copy', rows: '7', readonly: '' });
+  ta.value = prompt;
+  const fallback = h('div', { class: 'copy-fallback hidden' },
+    h('div', { class: 'hint', text: '自动复制被浏览器拦了（多半是刚才的「要打开 WorkBuddy 吗」确认框还没点掉）。下面已选中指令全文，直接按 Ctrl/⌘+C 复制；关掉确认框后再点一次「复制指令」也可以。' }),
+    ta
+  );
+
+  async function doCopy() {
+    if (await copyText(prompt)) {
+      fallback.classList.add('hidden');
+      toast('指令已复制');
+      return;
+    }
+    fallback.classList.remove('hidden');
+    setTimeout(() => { ta.focus(); ta.select(); }, 30);
+    toast('自动复制失败，已选中指令文本，请按 Ctrl/⌘+C', 'err');
+  }
+
   mount(body,
     h('h2', { text: '通知任务已生成' }),
     h('p', { class: 'desc', text: `已交给本机 WorkBuddy：打开微信群「${job.groupName}」，真实 @ ${names}，发送正文。执行完成后回执会自动显示在下方「通知记录」里。` }),
     autoOpen
       ? h('div', { class: 'notice notice-info' },
           '如果浏览器弹出「要打开 WorkBuddy 吗？」，点「允许」。如果 WorkBuddy 已经开着，系统可能只把窗口提到前台、不新建会话：这时点下面的「复制指令」，切到 WorkBuddy 任意对话粘贴并发送，它就会开始执行。')
-      : h('div', { class: 'notice notice-info' }, '指令已复制。切到本机 WorkBuddy，新开一个对话粘贴并回车即可。'),
+      : h('div', { class: 'notice notice-info' }, '指令已生成。切到本机 WorkBuddy，新开一个对话粘贴并回车即可。'),
+    fallback,
     h('div', { class: 'action-row' },
       job.deepLink ? h('a', { class: 'btn btn-primary', href: job.deepLink }, '打开 WorkBuddy') : null,
-      h('button', {
-        class: 'btn btn-ghost', type: 'button',
-        onClick: async () => toast(await copyText(job.prompt || '') ? '指令已复制' : '复制失败'),
-      }, '复制指令'),
+      h('button', { class: 'btn btn-ghost', type: 'button', onClick: doCopy }, '复制指令'),
       h('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, '关闭')
     )
   );
+
+  if (!autoOpen) doCopy();
 
   if (autoOpen && job.deepLink) {
     setTimeout(() => {
