@@ -104,7 +104,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 - **三种任务类型**：`collect` 默认状态 `s_done`（已交，green，计入已交）+ `s_missing`（未交，slate）；`distribute` 默认状态 `s_given`（已发，green，计入已发）+ `s_not_given`（未发，slate）；`other` 没有默认状态，状态全部由管理员自定义，`is_done` 强制为 0，`defaultStatusId = null`。
 - **默认状态锁定**：`builtin=1` 的状态不能改、不能删（接口 400「默认状态不可修改、不可删除」）。自定义状态可改名称 / 颜色 / 是否计入、可删除；其他任务至少保留 1 个状态（删最后一个 400「至少保留一个状态，最后一个状态不能删除」）。
 - **点选记录与状态解耦**：改名不改 `status_key`/`id`，已点选不受影响；删除自定义状态时，已点选它的同学回落到默认状态（收集 → 未交、发放 → 未发），其他任务直接删除记录（回「未标记」）。任务名单移除某同学时同样清除其点选记录。
-- **未点选**：收集 / 发放未点选就等同于默认状态（`s_missing` / `s_not_given`），接口返回的 `statusId` 为该默认状态、`marked=false`；其他任务返回 `statusId=null, marked=false`，前端显示「未标记」。
+- **未点选**：收集 / 发放未点选就等同于默认状态（`s_missing` / `s_not_given`），接口返回的 `statusId` 为该默认状态、`marked=false`；其他任务返回 `statusId=null, marked=false`，前端显示「未标记」。班委端展示上，收集 / 发放未点选的同学是虚线卡片「未交 · 未点选」（与显式点选的实心「未交」区分；统计与进度仍按默认状态计入），其他任务未点选直接显示「未标记」。
 - **进度**：`count(mark.status.is_done=1) / 该任务名单人数`；其他任务没有进度条（自定义状态没有「计入」概念）。
 - **排序**：置顶 → 进行中 → 已关闭；组内 `pinned_at desc, created_at desc`。
 - **自动关闭**：`auto_close_at` 到点后由 `expireMaterialTasks(classId)` 在读接口时懒关闭（`state=closed`、写 `closed_at`）；重新开启已过期任务会清掉 `auto_close_at`。已关闭任务在班委端不可见，直接调班委端接口返回 409「任务已关闭」。
@@ -120,7 +120,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | DELETE | `/api/material/tasks/:id` | 删除任务（级联状态、名单、点选） |
 | POST | `/api/material/tasks/:id/state` | `{state: open|closed}` 关闭 / 重开 |
 | POST | `/api/material/tasks/:id/pin` | `{pinned: true|false}` 置顶 / 取消置顶 |
-| POST | `/api/material/tasks/:id/reset` | 清空该任务全部点选记录 |
+| POST | `/api/material/tasks/:id/reset` | 清空该任务全部点选记录，返回 `cleared` 条数（前端提示「已清空 N 条」或「当前没有点选记录，无需重置」） |
 | POST | `/api/material/tasks/:id/statuses` | 新增自定义状态（label、color、isDone；其他任务忽略 isDone） |
 | PATCH | `/api/material/tasks/:id/statuses/:sid` | 改自定义状态；默认状态 400 |
 | DELETE | `/api/material/tasks/:id/statuses/:sid` | 删自定义状态（回落到默认状态 / 其他任务清记录）；默认状态与最后一个状态 400 |
@@ -136,7 +136,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | GET | `/api/m/:publicId/board?taskId=` | 单个任务看板：任务信息、状态列表、学生点选；任务已关闭 409 |
 | POST | `/api/m/:publicId/tasks/:taskId/mark` | `{rosterId, statusId, operator}` 点选 / 改状态；校验状态与名单都属于该任务，已关闭 409 |
 
-- 班委端链接形如 `#/m/<publicId>`，页面每 8 秒轮询同步；操作人存在浏览器 `localStorage`（`cc_mb_operator_v1`），随点选记录写入 `material_marks.operator`，只做展示追溯，不是身份认证；班委端点选不写审计日志（避免刷屏），管理端的任务 / 状态 / 名单变更写审计。**免登录防误操作、不防冒名**（和同学入口同一安全定位）。
+- 班委端链接形如 `#/m/<publicId>`，页面每 8 秒轮询同步当前看板与任务列表（置顶 / 新增 / 关闭后自动重排；当前任务被关闭或删除时自动回落到列表第一个任务）；操作人存在浏览器 `localStorage`（`cc_mb_operator_v1`），随点选记录写入 `material_marks.operator`，只做展示追溯，不是身份认证；班委端点选不写审计日志（避免刷屏），管理端的任务 / 状态 / 名单变更写审计。**免登录防误操作、不防冒名**（和同学入口同一安全定位）。
 - 一键提醒只生成文案：提示词含「按状态分组、真实 @ 对应分组同学」，正文不含姓名；实际发送仍由本机 WorkBuddy 在微信群执行（发送前用户确认）。
 
 ## 前端

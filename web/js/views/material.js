@@ -7,7 +7,7 @@ import { h, mount, toast, fmtTime, copyText } from '../ui.js';
  */
 
 const DONE_LABEL = { collect: '计入已交', distribute: '计入已发', other: '' };
-const DONE_CHECK = { collect: '计入「已交」', distribute: '计入「已发」', other: '' };
+const DONE_CHECK = DONE_LABEL;
 const PENDING_WORD = { collect: '未交', distribute: '未发', other: '未标记' };
 
 const COLORS = [
@@ -216,7 +216,11 @@ export function renderMaterial(el, { cls }) {
     )));
     acts.appendChild(btn('重置', '', () => {
       if (!confirm(`确定清空「${t.title}」的全部点选记录吗？\n\n清空后所有同学都会回到「${PENDING_WORD[t.type]}」，此操作不可撤销。`)) return;
-      run(() => api(`/api/material/tasks/${t.id}/reset`, { method: 'POST', body: {} }), `已清空「${t.title}」的点选记录`);
+      run(async () => {
+        const res = await api(`/api/material/tasks/${t.id}/reset`, { method: 'POST', body: {} });
+        const n = Number(res && res.cleared) || 0;
+        toast(n > 0 ? `已清空「${t.title}」的 ${n} 条点选记录` : `「${t.title}」当前没有点选记录，无需重置`);
+      }, null);
     }));
     acts.appendChild(btn('删除', 'btn-danger-ghost', () => {
       if (!confirm(`确定删除任务「${t.title}」吗？\n\n该任务的全部点选记录和专属状态会一并永久删除，不可恢复。`)) return;
@@ -351,27 +355,29 @@ export function renderMaterial(el, { cls }) {
     if (s.builtin) tags.push(h('span', { class: 'badge', text: '默认 · 不可修改' }));
     if (s.isDone && type !== 'other') tags.push(h('span', { class: 'badge badge-ok', text: DONE_LABEL[type] }));
 
-    const acts = h('div', { class: 'mat-status-acts' });
+    // 默认状态（内置）锁定：不渲染编辑 / 删除按钮，只保留「默认 · 不可修改」徽标
+    let acts = null;
     if (!s.builtin) {
+      acts = h('div', { class: 'mat-status-acts' });
       acts.appendChild(h('button', {
         class: 'btn btn-ghost btn-sm', type: 'button',
         onClick: () => { editingStatusId = s.id; editStatusColor = ''; renderStatuses(); },
       }, '编辑'));
+      const lastOther = type === 'other' && statuses.length <= 1;
+      const delBtn = h('button', {
+        class: 'btn btn-ghost btn-sm btn-danger-ghost', type: 'button',
+        title: lastOther ? '至少保留一个状态，最后一个状态不能删除' : null,
+        onClick: () => {
+          if (lastOther) { toast('至少保留一个状态，最后一个状态不能删除', 'err'); return; }
+          const msg = type === 'other'
+            ? `删除状态「${s.label}」？\n\n已标为该状态的同学会自动回到「未标记」。`
+            : `删除状态「${s.label}」？\n\n已标为该状态的同学会自动回到「${PENDING_WORD[type]}」。`;
+          if (!confirm(msg)) return;
+          run(() => api(`/api/material/tasks/${selectedTaskId}/statuses/${s.id}`, { method: 'DELETE' }), `已删除状态「${s.label}」`);
+        },
+      }, '删除');
+      acts.appendChild(delBtn);
     }
-    const delBtn = h('button', {
-      class: 'btn btn-ghost btn-sm btn-danger-ghost', type: 'button',
-      onClick: () => {
-        if (s.builtin) return;
-        const msg = type === 'other'
-          ? `删除状态「${s.label}」？\n\n已标为该状态的同学会自动回到「未标记」。`
-          : `删除状态「${s.label}」？\n\n已标为该状态的同学会自动回到「${PENDING_WORD[type]}」。`;
-        if (!confirm(msg)) return;
-        run(() => api(`/api/material/tasks/${selectedTaskId}/statuses/${s.id}`, { method: 'DELETE' }), `已删除状态「${s.label}」`);
-      },
-    }, '删除');
-    if (s.builtin || (type === 'other' && statuses.length <= 1)) delBtn.disabled = true;
-    if (type === 'other' && statuses.length <= 1 && !s.builtin) delBtn.title = '至少保留一个状态';
-    acts.appendChild(delBtn);
 
     return h('div', { class: 'mat-status-row' },
       h('div', { class: 'mat-status-line' },

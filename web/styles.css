@@ -631,6 +631,7 @@ progress.mb-progress-bar::-moz-progress-bar { background: var(--ok); border-radi
 .mb-stu:active { transform: scale(.955); }
 .mb-stu-name { font-size: 15px; font-weight: 600; line-height: 1.25; }
 .mb-stu-status { font-size: 11px; opacity: .85; }
+.mb-stu.is-unmarked { border-style: dashed; opacity: .72; }
 .mb-stu.is-pending { opacity: .6; }
 .mb-grid-empty { grid-column: 1 / -1; text-align: center; padding: 12px; }
 .mb-sync { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 12px; color: var(--text-3); }

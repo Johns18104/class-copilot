@@ -282,15 +282,19 @@ export function viewMaterialBoard(root, { publicId } = {}) {
     if (!b) return;
     const m = statusMap();
     const kw = (S.filter || '').trim().toLowerCase();
+    const isOther = b.task.type === 'other';
     const cards = [];
     for (const st of b.students || []) {
       if (kw && !st.name.toLowerCase().includes(kw) && !String(st.studentNo || '').toLowerCase().includes(kw)) continue;
       const sid = effStatus(st);
       const opt = sid !== null && sid !== undefined ? m.get(sid) : null;
-      const label = opt ? opt.label : '未标记';
+      const touched = !!st.marked || Object.prototype.hasOwnProperty.call(S.overlay, st.rosterId);
+      // 收集/发放：未点选的同学仍计为「未交 / 未发」，但卡片用虚线 +「未点选」区分；点选后变实心
+      const unmarked = !isOther && !touched;
+      const label = (opt ? opt.label : '未标记') + (unmarked ? ' · 未点选' : '');
       const color = opt ? opt.color : 'slate';
       const btn = h('button', {
-        class: `mb-stu c-${color}` + (S.pending[st.rosterId] ? ' is-pending' : ''),
+        class: `mb-stu c-${color}` + (S.pending[st.rosterId] ? ' is-pending' : '') + (unmarked ? ' is-unmarked' : ''),
         type: 'button',
         'data-roster': String(st.rosterId),
       },
@@ -448,16 +452,38 @@ export function viewMaterialBoard(root, { publicId } = {}) {
     if (S.board) renderGrid();
   }
 
+  /* 任务条同步：管理端置顶 / 新增 / 关闭任务后，班委端不用手动刷新，8 秒内自动重排或回落 */
+  async function refreshTasks() {
+    let d;
+    try {
+      d = await api(`/api/m/${encodeURIComponent(publicId)}`);
+    } catch (e) {
+      return;
+    }
+    const next = d.tasks || [];
+    const key = (list) => list.map((t) => `${t.id}:${t.pinned ? 1 : 0}:${t.title}`).join('|');
+    if (key(next) === key(S.tasks)) return;
+    S.tasks = next;
+    if (!S.tasks.some((t) => t.id === S.taskId)) {
+      S.taskId = '';
+      await loadPublic();
+      return;
+    }
+    renderTaskBar();
+  }
+
   function startPoll() {
     if (S.timer) clearInterval(S.timer);
-    S.timer = setInterval(() => {
+    S.timer = setInterval(async () => {
       if (!mbShell.isConnected) { clearInterval(S.timer); S.timer = null; return; }
-      if (document.hidden || !S.taskId) return;
-      refreshBoard();
+      if (document.hidden) return;
+      await refreshTasks();
+      if (S.taskId) await refreshBoard();
     }, POLL_MS);
   }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && mbShell.isConnected && S.taskId) refreshBoard();
+    if (document.hidden || !mbShell.isConnected) return;
+    refreshTasks().finally(() => { if (S.taskId) refreshBoard(); });
   });
 
   /* ---------------- 初始化 ---------------- */
