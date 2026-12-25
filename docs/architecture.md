@@ -31,6 +31,9 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | `server/mail-routes.js` | 邮件通知路由：元数据、发件账号 CRUD / 检测、发通知、信息确认解析 / 创建 / 列表 / 详情 / 汇总 / CSV / 提醒 / 删除、发送记录 / 明细 / 补发 / 取消、同学反馈页 `GET/POST /api/fb/:token` |
 | `server/treehole.js` | 匿名树洞领域逻辑：随机「形容词 + 水果」昵称（避开已用）、内容清洗（CRLF→LF、去控制字符、trim、截断到 1000 字）与校验（≥ 2 字）、旧版提醒邮件主题 / 灰底 HTML / 纯文本留痕及由留痕还原 HTML、时间格式 |
 | `server/treehole-routes.js` | 匿名树洞路由：投递页信息、投递（蜜罐 + 同 IP 内存冷却 + 入库 + 审计 + 邮件提醒）、班级墙、管理端列表 / 未读摘要 / CSV / 状态与备注 / 删除 |
+| `server/namecheck.js` | 名单核查领域逻辑：文本抽名（顿号/逗号/空白分隔，姓名后吸附学号）、姓名模糊匹配、重名/名单外判定、增量比对 `applyPresent`、点选切换、名单替换保留规则、自动关闭/重开/清除、结果与催办文案、WorkBuddy 识图提示词、导出表格匹配 `buildExportAOA` |
+| `server/namecheck-routes.js` | 名单核查路由：任务 CRUD、点选、比对、名单替换/恢复/移出、名单外与重名处理、关闭/重开/清除、催办文案、识图 API 配置与 OCR 代理、Excel/CSV 解析、老师表格导出 |
+| `server/xlsx.js` | 零依赖表格读写：ZIP（central directory + inflateRawSync/deflateRawSync）与 OOXML `sharedStrings / inlineStr / 数字 / 布尔` 解析，第一张工作表；CSV/TSV 解析；XLSX 生成（inlineStr、按内容估列宽、可选整行填充色） |
 | `server/config.js` | 读取环境变量，给出默认值 |
 
 ### 数据模型（M1）
@@ -158,6 +161,66 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 - 批次 / 逐人记录的状态：`queued → running → done / partial / failed / cancelled`；防重复跳过的条目计 `skipped`，不计 `failed`；服务启动时 `recoverStalledMailSends()` 把中断在 `running` 的批次恢复为 `failed`（原因：服务重启中断），避免永远转圈
 
 ### 两条发送通道与自动切换
+
+### 数据模型（M4.4 · 名单核查）
+
+- `namecheck_tasks` 核对任务：`class_id`（外键级联）、`title`（≤ 60 字）、`roster`（JSON 名单快照 `[{id,name,sid}]`）、`checked`（JSON 已核对成员 id 数组）、`dup_pending`（JSON 重名待确认姓名数组）、`extras`（JSON 名单外识别到的名字数组）、`batches`（JSON 录入记录，最多保留 30 批，前端展示最近 6 批）、`closed_at`、`auto_closed`（1 = 全员完成自动关闭；0 且 `closed_at` 非空 = 手动关闭）、`created_at / updated_at`
+- `namecheck_ai` 识图 API 配置（每班一条）：`class_id`（主键 + 外键级联）、`base_url`、`model`、`api_key`（只在本机存库，接口永不回传）、`updated_at`
+- 不保存任何截图、上传的 Excel/CSV 或导出文件；任务名单 / 核对状态是唯一持久化数据
+- 任务状态 `taskStatus`：`open`（未关闭）/ `done`（自动关闭）/ `closed`（手动关闭）；列表排序：进行中在前（新建在前）→ 已关闭按 `closed_at` 倒序
+
+## 名单核查（M4.4）
+
+### 核心规则
+
+- **增量比对** `applyPresent(task, candidates, source, now)`：按名单同名分组——候选带学号且学号精确对上（`sidEq`：忽略大小写、非字母数字、前导 M，长度 ≥ 6）→ 记该人（重名可精确区分）；组内只有 1 人 → 直接记；同名多人且没有可用学号 → 该姓名进 `dupPending`（不自动记）；名单里完全匹配不到（姓名与学号都匹配不到任何在册者）→ 进 `extras`。已在 `checked` 的人再被识别到只计入本批 `dup`，不重复记；`batches` 只追加、超 30 批裁旧。
+- **姓名匹配** `nameMatches`：规范化（去空格、点、连字符、引号、间隔号）后相等 / 互相包含 / 编辑距离容错（被匹配姓名 ≥ 3 字时容错 1，2 字名不容错）。
+- **重名待确认**：`pendingDupNames` = `dupPending` 中同名尚未全部核对完的姓名；手动点选该重名者之一后，若所有同名者都已核对则自动消失；可「忽略」（只从 `dupPending` 移除）。
+- **自动关闭** `checkAutoClose`：任务未关闭且名单非空、所有成员都在 `checked` → `closedAt=now, autoClosed=true`，清空 `dupPending`；之后修改类接口返回 409「任务已关闭，先『重新开启』再修改」。手动关闭 `closeManual` 置 `autoClosed=false`。
+- **替换名单** `replaceRoster`：清理（姓名去空白、截断、≤ 500 人）；旧的已核对成员先按学号匹配保留，否则姓名唯一时保留；重名待确认清空；若任务原为自动关闭且新名单还有人未核对 → 自动重开。名单外 `extras` 保持不变。
+- **清除统计** `clearStats`：清空 `checked / dupPending / extras / batches`，已关闭任务同时重开。
+- **移除成员**：从任务名单移除并清掉其已核对记录；自动关闭的任务若又出现未核对者自动重开。
+- **催办** `buildRemind`：未核对者（含重名按 `personLabel` 带学号）逐个真实 @；正文固定「关于「任务」：还没有{原因=任务名}的同学，看到消息请尽快处理；已完成的同学请忽略。有特殊情况请私聊班长。谢谢配合！」；提示词要求 WorkBuddy 发到群名一致的微信群、发送前确认、发送后截图回报、末尾带「（本条由 WorkBuddy 发送）」；无未核对者返回 `hasTargets=false`。
+- **结果文本** `buildResultText`：任务标题与状态、应到 / 已核对 / 还差人数、未核对名单、重名待确认、名单外提示。
+
+### 接口（管理员会话）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/namecheck` | 总览：任务列表（含统计、`resultText`、`dupNames`、`pending`、`batches`）、识图配置公开态 `{configured, baseUrl, model, hasKey}`、默认群名、两版 WorkBuddy 识图提示词 |
+| POST | `/api/namecheck/text/parse` | `{text}` → `{candidates, count}`（文本抽名预览，用于导入名单与文本比对） |
+| GET | `/api/namecheck/ai` | 识图配置公开态（不含 Key） |
+| PUT | `/api/namecheck/ai` | 保存配置：`baseUrl`（http/https，自动去尾斜杠与 `/chat/completions`）、`model`、`apiKey`（留空沿用旧 Key，首次必填）；审计 `namecheck.ai.save`（只记地址与模型） |
+| DELETE | `/api/namecheck/ai` | 清除配置；审计 `namecheck.ai.delete` |
+| POST | `/api/namecheck/tasks` | `{title}` → 快照班级名单建任务；返回 `{task, dupNames}`；审计 `namecheck.task.create` |
+| DELETE | `/api/namecheck/tasks/:id` | 删除任务；审计 `namecheck.task.delete` |
+| POST | `/api/namecheck/tasks/:id/toggle` | `{personId}` 切换已核对 / 未核对；返回 `{autoClosed, task}`；已关闭 409 |
+| POST | `/api/namecheck/tasks/:id/present` | `{candidates, source}` 或 `{text, source}` 比对并合并；返回 `{result:{added, dup, newPending, extras, matched, autoClosed}, task}`；无有效名字 400；已关闭 409 |
+| POST | `/api/namecheck/tasks/:id/roster/replace` | `{roster, source}` 替换名单（保留规则见上）；审计 `namecheck.roster.replace` |
+| POST | `/api/namecheck/tasks/:id/roster/reset` | 恢复为当前班级名单（班级名单为空 400）；审计 `namecheck.roster.reset` |
+| POST | `/api/namecheck/tasks/:id/roster/remove` | `{personId}` 移出名单；审计 `namecheck.roster.remove` |
+| POST | `/api/namecheck/tasks/:id/extras` | `{name, action}`，`action` 为 `add` / `ignore`：加入本任务名单（已关闭 409，加入后为未核对）/ 忽略 |
+| POST | `/api/namecheck/tasks/:id/dup` | `{name}` 忽略某个重名待确认 |
+| POST | `/api/namecheck/tasks/:id/close` | 手动关闭；审计含还差人数 / 待确认数 |
+| POST | `/api/namecheck/tasks/:id/reopen` | 重新开启（未关闭 409） |
+| POST | `/api/namecheck/tasks/:id/clear` | 清除统计；审计 `namecheck.stats.clear` |
+| POST | `/api/namecheck/tasks/:id/remind` | `{group, reason}` → `{hasTargets, count, body, prompt}`（只生成，不发送） |
+| POST | `/api/namecheck/ocr` | `{images:[dataURL...], askSid}` ≤ 8 张、只接受 png/jpeg/webp/gif base64 dataURL（单张 ≤ 2,600,000 字符）；逐张转发到自配视觉 API，返回 `results` 数组（每张成功为 `{ok:true, names, count}`，失败为 `{ok:false, error}`）；未配置 400；请求体上限 16MB |
+| POST | `/api/namecheck/excel/parse?filename=` | 原始二进制上传（≤ 8MB）→ `{sheetName, headers, dataRows, nameCol, sidCol}`；`.xls` 400 引导另存 |
+| POST | `/api/namecheck/tasks/:id/export-excel?filename=&col=&on=&off=` | 原始表格上传 → `__raw` XLSX 下载（`filename="namecheck-export.xlsx"; filename*=UTF-8''<原名>_核对状态.xlsx`）+ 响应头 `X-Nc-Export`（URL 编码 JSON：文件名、总行数、匹配 / 未匹配行数、学号匹配数、未出现在表里的名单成员、列名与显示值） |
+
+### OCR 代理（自配视觉 API）
+
+- 前端把每张图在本机浏览器缩放（长边 ≤ 1600 px、JPEG 0.85）后逐张调用 `/api/namecheck/ocr`；服务端拼装 OpenAI 兼容 `POST <baseUrl>/chat/completions`：`{model, temperature:0, stream:false, messages:[system 提示词, user(text + image_url)]}`，`Authorization: Bearer <apiKey>`，`AbortSignal.timeout(CC_OCR_TIMEOUT_MS || 60000)`。
+- 提示词要求只输出 `{"names":[{"name":"张三","sid":"..."}]}`；名单有重名时 `askSid=true`，让模型连学号一起提取；服务端 `parseNamesJson` 容错解析（去代码块、取 JSON 片段、支持数组或 `{names}`、过滤 2–6 字姓名），未要求学号时强制清空 `sid`。
+- 失败逐张返回（超时 / 非 2xx（含状态码与错误详情前 200 字）/ 无内容 / 非 JSON 内容解析为 0 人），不影响同批其它截图；识别完成后前端合并全部姓名一次性比对入账。
+- 截图、识别原文只在内存中流转：不落盘、不入库、不写日志、不写审计。
+
+### 老师表格导出
+
+- `buildExportAOA(task, parsed, {colName, vOn, vOff})`：猜列（表头含「姓名 / 名字 / 学生」+100；内容是 2–4 汉字占比 ×50；无任何线索返回 -1 前端拒绝）→ 逐行匹配：先学号精确；否则姓名匹配唯一；同名多人且核对状态全一致 → 按该状态；不一致 → 无法判定视为未匹配 → 未匹配行 0 基下标供整行标黄，状态列留空。
+- `buildXlsx({sheetName, aoa, fillRows})`：第一行表头 + 数据行，新增列为最后一列；`fillRows` 中整行所有单元格（含空值）都写 `s="1"` 淡黄 `FFFFF3C4`；未匹配行之外的单元格保持无样式；列宽按表头与内容长度估算 8–24；值统一写成 inlineStr（按文本保留，不丢前导零）。
+- 响应说明见上表；统计口径：`matchedRows = 总行数 - 未匹配行数`，`bySid` 仅统计真正靠学号命中的行；`notInExcel` 为名单里从未被任何行匹配到的人（`姓名(学号)`）。
 
 ## 匿名树洞（M4.3）
 

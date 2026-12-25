@@ -857,6 +857,65 @@ export function createStore(db) {
       return out;
     },
 
+    /* ---------------- 名单核查（M4.4） ---------------- */
+    _namecheckRow(r) {
+      if (!r) return null;
+      const arr = (raw) => { try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+      return {
+        id: r.id, title: r.title,
+        roster: arr(r.roster), checked: arr(r.checked),
+        dupPending: arr(r.dup_pending), extras: arr(r.extras), batches: arr(r.batches),
+        closedAt: r.closed_at || null, autoClosed: !!r.auto_closed,
+        createdAt: r.created_at, updatedAt: r.updated_at,
+      };
+    },
+    listNamecheckTasks(classId) {
+      const rows = db.prepare(
+        'SELECT id, title, roster, checked, dup_pending, extras, batches, closed_at, auto_closed, created_at, updated_at FROM namecheck_tasks WHERE class_id = ? ORDER BY id DESC'
+      ).all(classId).map((r) => store._namecheckRow(r));
+      // 进行中在前（新建的在前），已关闭按关闭时间倒序（与旧版一致）
+      const open = rows.filter((t) => !t.closedAt);
+      const closed = rows.filter((t) => t.closedAt).sort((a, b) => String(b.closedAt).localeCompare(String(a.closedAt)));
+      return [...open, ...closed];
+    },
+    getNamecheckTask(classId, id) {
+      return store._namecheckRow(db.prepare(
+        'SELECT id, title, roster, checked, dup_pending, extras, batches, closed_at, auto_closed, created_at, updated_at FROM namecheck_tasks WHERE class_id = ? AND id = ?'
+      ).get(classId, id));
+    },
+    createNamecheckTask(classId, { title, roster = [], createdAt }) {
+      const r = db.prepare(
+        'INSERT INTO namecheck_tasks (class_id, title, roster, checked, dup_pending, extras, batches, closed_at, auto_closed, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
+      ).run(classId, title, JSON.stringify(roster), '[]', '[]', '[]', '[]', null, 0, createdAt, createdAt);
+      return Number(r.lastInsertRowid);
+    },
+    /** 保存任务的可变字段（roster / checked / dupPending / extras / batches / closedAt / autoClosed / updatedAt） */
+    saveNamecheckTask(classId, id, task) {
+      return Number(db.prepare(
+        'UPDATE namecheck_tasks SET roster = ?, checked = ?, dup_pending = ?, extras = ?, batches = ?, closed_at = ?, auto_closed = ?, updated_at = ? WHERE class_id = ? AND id = ?'
+      ).run(
+        JSON.stringify(task.roster || []), JSON.stringify(task.checked || []), JSON.stringify(task.dupPending || []),
+        JSON.stringify(task.extras || []), JSON.stringify(task.batches || []),
+        task.closedAt || null, task.autoClosed ? 1 : 0, task.updatedAt || now(), classId, id
+      ).changes);
+    },
+    deleteNamecheckTask(classId, id) {
+      return Number(db.prepare('DELETE FROM namecheck_tasks WHERE class_id = ? AND id = ?').run(classId, id).changes);
+    },
+    getNamecheckAi(classId) {
+      const r = db.prepare('SELECT base_url, model, api_key, updated_at FROM namecheck_ai WHERE class_id = ?').get(classId);
+      if (!r) return null;
+      return { baseUrl: r.base_url || '', model: r.model || '', apiKey: r.api_key || '', updatedAt: r.updated_at || '' };
+    },
+    saveNamecheckAi(classId, { baseUrl, model, apiKey, updatedAt }) {
+      db.prepare(
+        'INSERT INTO namecheck_ai (class_id, base_url, model, api_key, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(class_id) DO UPDATE SET base_url = excluded.base_url, model = excluded.model, api_key = excluded.api_key, updated_at = excluded.updated_at'
+      ).run(classId, baseUrl, model, apiKey, updatedAt);
+    },
+    deleteNamecheckAi(classId) {
+      return Number(db.prepare('DELETE FROM namecheck_ai WHERE class_id = ?').run(classId).changes);
+    },
+
     /* ---------------- 审计日志 ---------------- */
     audit(classId, actor, action, detail = '') {
       db.prepare(

@@ -287,3 +287,29 @@ CREATE TABLE IF NOT EXISTS treehole_posts (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_treehole_posts_class ON treehole_posts(class_id, id);
+
+-- 名单核查（M4.4）：多任务制核对；名单、已核对、重名待确认、名单外、录入记录存 JSON 快照（成员有唯一 id）
+CREATE TABLE IF NOT EXISTS namecheck_tasks (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id      INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  title         TEXT NOT NULL,
+  roster        TEXT NOT NULL DEFAULT '[]',   -- [{id,name,sid}] 本任务名单快照（可替换 / 重置）
+  checked       TEXT NOT NULL DEFAULT '[]',   -- 已核对人员 id
+  dup_pending   TEXT NOT NULL DEFAULT '[]',   -- 重名待人工确认的姓名
+  extras        TEXT NOT NULL DEFAULT '[]',   -- 名单外识别到的名字
+  batches       TEXT NOT NULL DEFAULT '[]',   -- 录入记录 [{time,source,added,dup}]（最多保留 30 条）
+  closed_at     TEXT,                         -- 非空 = 已关闭
+  auto_closed   INTEGER NOT NULL DEFAULT 0,   -- 1 = 全员核对完成自动关闭
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_namecheck_tasks_class ON namecheck_tasks(class_id, id);
+
+-- 名单核查识图 API 设置：每班一份（OpenAI 兼容 /chat/completions 视觉模型）；api_key 只存本机、接口不回传
+CREATE TABLE IF NOT EXISTS namecheck_ai (
+  class_id   INTEGER PRIMARY KEY REFERENCES classes(id) ON DELETE CASCADE,
+  base_url   TEXT NOT NULL DEFAULT '',
+  model      TEXT NOT NULL DEFAULT '',
+  api_key    TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);

@@ -5,6 +5,7 @@ import { renderCollect } from './collect.js';
 import { renderMaterial } from './material.js';
 import { renderMail } from './mail.js';
 import { renderTreehole } from './treehole.js';
+import { renderNamecheck } from './namecheck.js';
 
 const TABS = [
   { id: 'overview', label: '总览' },
@@ -12,15 +13,11 @@ const TABS = [
   { id: 'material', label: '纸质材料收发统计' },
   { id: 'mail', label: '邮件通知' },
   { id: 'treehole', label: '匿名树洞' },
-  { id: 'namecheck', label: '名单核查', soon: true },
+  { id: 'namecheck', label: '名单核查' },
   { id: 'roster', label: '班级名单' },
   { id: 'audit', label: '操作日志' },
   { id: 'settings', label: '设置' },
 ];
-
-const SOON_DESC = {
-  namecheck: '截图、文本或 Excel 识别人名，对照名单看谁没交。',
-};
 
 const ACTION_LABELS = {
   'setup.initialise': '初始化系统',
@@ -63,6 +60,16 @@ const ACTION_LABELS = {
   'treehole.update': '处理匿名树洞（状态 / 备注）',
   'treehole.delete': '删除匿名树洞',
   'treehole.notify': '匿名树洞 · 新来信邮件提醒',
+  'namecheck.task.create': '新建核对任务',
+  'namecheck.task.delete': '删除核对任务',
+  'namecheck.task.close': '手动关闭核对任务',
+  'namecheck.task.reopen': '重新开启核对任务',
+  'namecheck.stats.clear': '清除核对统计',
+  'namecheck.roster.replace': '替换核对任务名单',
+  'namecheck.roster.reset': '恢复核对任务名单',
+  'namecheck.roster.remove': '移出核对任务名单',
+  'namecheck.ai.save': '保存名单核查识图配置',
+  'namecheck.ai.delete': '清除名单核查识图配置',
 };
 
 export function normalizeTab(tab) {
@@ -77,9 +84,6 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
 
   const treeholeBadge = h('span', { class: 'nav-badge hidden' });
   const navItems = TABS.map((t) => {
-    if (t.soon) {
-      return h('span', { class: 'nav-item soon' }, h('span', { text: t.label }), h('span', { class: 'tag', text: '即将上线' }));
-    }
     if (t.id === 'treehole') {
       return h('a', { class: t.id === tab ? 'nav-item active' : 'nav-item', href: `#/${t.id}` }, h('span', { text: t.label }), treeholeBadge);
     }
@@ -115,11 +119,11 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
     )
   );
 
-  if (current.soon) renderSoon(content, current);
-  else if (tab === 'collect') renderCollect(content, { cls, sub });
+  if (tab === 'collect') renderCollect(content, { cls, sub });
   else if (tab === 'material') renderMaterial(content, { cls, sub });
   else if (tab === 'mail') renderMail(content, { cls });
   else if (tab === 'treehole') renderTreehole(content, { cls });
+  else if (tab === 'namecheck') renderNamecheck(content, { cls });
   else if (tab === 'roster') renderRoster(content);
   else if (tab === 'audit') renderAudit(content);
   else if (tab === 'settings') renderSettings(content, { me, cls });
@@ -181,8 +185,8 @@ async function renderOverview(el, { me, cls }) {
 
     const roadmap = h('div', { class: 'panel' },
       h('h2', { text: '接下来上线的模块' }),
-      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计、邮件通知、匿名树洞已经上线；其余业务模块会按里程碑陆续接进来。' }),
-      h('div', { class: 'soon-box' }, '名单核查')
+      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计、邮件通知、匿名树洞、名单核查已经上线；云托管适配器、演示模式会按里程碑陆续接进来。' }),
+      h('div', { class: 'soon-box' }, '云托管适配器 · 演示模式（规划中）')
     );
 
     mount(el, header, stats, roadmap, recent);
@@ -418,13 +422,4 @@ function renderSettings(el, { me, cls }) {
       btn
     )
   );
-}
-
-/* ---------------- 即将上线 ---------------- */
-function renderSoon(el, tab) {
-  mount(el, h('div', { class: 'panel' },
-    h('h2', { text: tab.label }),
-    h('p', { class: 'desc', text: SOON_DESC[tab.id] || '' }),
-    h('div', { class: 'soon-box' }, `「${tab.label}」还没上线，会在后续里程碑接进来。`)
-  ));
 }

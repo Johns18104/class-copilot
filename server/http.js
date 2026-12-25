@@ -65,8 +65,8 @@ export function readBinary(req, limit) {
   });
 }
 
-export async function readJson(req) {
-  const raw = await readBody(req);
+export async function readJson(req, limit) {
+  const raw = await readBody(req, limit);
   if (!raw) return {};
   try {
     const v = JSON.parse(raw);

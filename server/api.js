@@ -10,6 +10,7 @@ import { MATERIAL_COLORS, MATERIAL_TYPES, materialDefaultKey, materialRemindText
 import { createMailer } from './mailer.js';
 import { createMailRoutes } from './mail-routes.js';
 import { createTreeholeRoutes } from './treehole-routes.js';
+import { createNamecheckRoutes } from './namecheck-routes.js';
 
 const COOKIE_NAME = 'cc_session';
 const STUDENT_COOKIE = 'cc_stu';
@@ -294,10 +295,12 @@ export function createApi({ store, config, limiters, version }) {
   const mailer = createMailer({ store, config });
   const mailRoutes = createMailRoutes({ store, config, mailer, requireUser, appBase });
   const treeholeRoutes = createTreeholeRoutes({ store, mailer, requireUser, appBase });
+  const namecheckRoutes = createNamecheckRoutes({ store, requireUser });
 
   const handlers = {
     ...mailRoutes,
     ...treeholeRoutes,
+    ...namecheckRoutes,
     'GET /api/health': async () => ({ ok: true, version }),
 
     'GET /api/setup/status': async () => ({ ok: true, initialised: store.classCount() > 0 }),
@@ -1255,7 +1258,11 @@ export function createApi({ store, config, limiters, version }) {
         checkOrigin(req);
         const ct = String(req.headers['content-type'] || '').toLowerCase();
         // application/octet-stream 是文件上传的原始体，交给处理函数自己按上限读取
-        if (!ct.includes('application/octet-stream')) ctx.body = await readJson(req);
+        if (!ct.includes('application/octet-stream')) {
+          // 名单核查截图识别：多张 base64 截图放在 JSON 里，单独放宽请求体上限（默认 1MB）
+          const bigJson = pathname === '/api/namecheck/ocr';
+          ctx.body = await readJson(req, bigJson ? 16 * 1024 * 1024 : undefined);
+        }
       }
       const out = await matched.fn(ctx);
       if (out && out.__raw) {
