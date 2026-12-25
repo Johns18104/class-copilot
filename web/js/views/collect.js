@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, fmtSize, copyText } from '../ui.js';
+import { h, mount, toast, fmtTime, fmtSize, copyText, openModal } from '../ui.js';
 
 const TYPE_LABELS = { doc: '文档', sheet: '表格', slide: '演示', image: '图片', archive: '压缩包' };
 const TYPE_HINTS = {
@@ -209,7 +209,14 @@ function paintDetail(el, cls, data) {
     }
   }
 
+  const remindBtn = h('button', {
+    class: 'btn btn-primary btn-sm', type: 'button',
+    disabled: !unsubmitted.length,
+    onClick: () => openRemind(cls, task, unsubmitted, reload),
+  }, unsubmitted.length ? `一键提醒未交（${unsubmitted.length}）` : '都交了，无需提醒');
+
   const actions = h('div', { class: 'action-row' },
+    remindBtn,
     open
       ? h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => patch({ status: 'closed' }, '任务已关闭，同学不能再上传') }, '关闭任务')
       : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => patch({ status: 'open' }, '任务已重新开启') }, '重新开启'),
@@ -218,8 +225,8 @@ function paintDetail(el, cls, data) {
       onClick: () => patch({ pinned: !task.pinned }, task.pinned ? '已取消置顶' : '已置顶'),
     }, task.pinned ? '取消置顶' : '置顶'),
     fileCount > 0
-      ? h('a', { class: 'btn btn-primary btn-sm', href: `/api/collect/tasks/${task.id}/zip` }, '导出全部 ZIP')
-      : h('button', { class: 'btn btn-primary btn-sm', type: 'button', disabled: true }, '导出全部 ZIP'),
+      ? h('a', { class: 'btn btn-ghost btn-sm', href: `/api/collect/tasks/${task.id}/zip` }, '导出全部 ZIP')
+      : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', disabled: true }, '导出全部 ZIP'),
     h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button', onClick: removeTask }, '删除任务')
   );
 
@@ -290,5 +297,199 @@ function paintDetail(el, cls, data) {
       : h('div', { class: 'empty', text: '还没有人提交文件。' })
   );
 
-  mount(el, head, stats, unsubmittedPanel, submittedPanel);
+  const jobsPanel = h('div', { class: 'panel' },
+    h('h2', { text: '通知记录' }),
+    h('div', { class: 'empty', text: '加载中…' })
+  );
+
+  mount(el, head, stats, unsubmittedPanel, submittedPanel, jobsPanel);
+  startJobsPanel(jobsPanel, task.id);
+}
+
+/* ---------------- 一键提醒未交（通知记录 + 确认弹窗） ---------------- */
+
+const JOB_BADGES = {
+  queued: ['badge badge-brand', '待执行'],
+  sent: ['badge badge-ok', '已发送'],
+  partial: ['badge badge-warn', '部分成功'],
+  failed: ['badge badge-warn', '发送失败'],
+  cancelled: ['badge', '已取消'],
+};
+
+function jobRow(job, onChanged) {
+  const [badgeCls, badgeText] = JOB_BADGES[job.status] || ['badge', job.status];
+  const names = job.targets.map((t) => t.name).join('、');
+  const r = job.receipt || {};
+  const receiptLines = [];
+  if (r.detail) receiptLines.push(r.detail);
+  if (Array.isArray(r.failed) && r.failed.length) {
+    receiptLines.push(`未成功：${r.failed.map((f) => `${f.name}（${f.reason || '原因未知'}）`).join('、')}`);
+  }
+
+  let actions = null;
+  if (job.status === 'queued') {
+    actions = h('div', { class: 'job-actions' },
+      job.deepLink ? h('a', { class: 'btn btn-ghost btn-sm', href: job.deepLink }, '重新打开 WorkBuddy') : null,
+      job.prompt ? h('button', {
+        class: 'btn btn-ghost btn-sm', type: 'button',
+        onClick: async () => toast(await copyText(job.prompt) ? '指令已复制，可粘贴到 WorkBuddy 发送' : '复制失败'),
+      }, '复制指令') : null,
+      h('button', {
+        class: 'btn btn-danger-ghost btn-sm', type: 'button',
+        onClick: async () => {
+          if (!confirm('取消这条通知？取消后 WorkBuddy 即使打开也不会发送。')) return;
+          try {
+            await api(`/api/notify/jobs/${job.id}/cancel`, { method: 'POST', body: {} });
+            toast('已取消');
+            onChanged();
+          } catch (e) {
+            toast(e.message || '取消失败', 'err');
+          }
+        },
+      }, '取消')
+    );
+  }
+
+  return h('div', { class: 'job-row' },
+    h('div', { class: 'job-main' },
+      h('div', { class: 'job-line' },
+        h('span', { class: 'job-time', text: fmtTime(job.createdAt) }),
+        h('span', { class: 'job-title', text: `${job.channelLabel} · 群「${job.groupName || '—'}」` }),
+        h('span', { class: badgeCls, text: badgeText }),
+        h('span', { class: 'muted', text: `提醒 ${job.targetCount} 人：${names}` })
+      ),
+      receiptLines.length
+        ? h('div', { class: 'job-receipt', text: `${fmtTime(job.executedAt)} 回执：${receiptLines.join('；')}` })
+        : h('div', { class: 'job-receipt muted', text: job.status === 'cancelled' ? '已取消，未发送' : '等待本机 WorkBuddy 执行并写回回执…' })
+    ),
+    actions
+  );
+}
+
+function startJobsPanel(panel, taskId) {
+  let timer = null;
+  const refresh = async () => {
+    if (!panel.isConnected) return;
+    let jobs;
+    try {
+      ({ jobs } = await api(`/api/notify/jobs?taskId=${encodeURIComponent(taskId)}`));
+    } catch {
+      return;
+    }
+    if (!panel.isConnected) return;
+    mount(panel,
+      h('h2', { text: '通知记录' }),
+      jobs.length
+        ? h('div', { class: 'job-list' }, jobs.map((j) => jobRow(j, refresh)))
+        : h('div', { class: 'empty', text: '还没有发过提醒。点上方「一键提醒未交」，在确认弹窗里确认后由本机 WorkBuddy 打开微信群发送，回执会显示在这里。' })
+    );
+    if (jobs.some((j) => j.status === 'queued') && panel.isConnected) {
+      timer = setTimeout(refresh, 4000);
+    }
+  };
+  refresh();
+}
+
+async function openRemind(cls, task, unsubmitted, reload) {
+  let preview;
+  try {
+    preview = await api(`/api/collect/tasks/${encodeURIComponent(task.id)}/remind`);
+  } catch (e) {
+    return toast(e.message || '加载失败', 'err');
+  }
+  if (!preview.targets.length) return toast('没有未交的同学');
+
+  openModal((body, close) => {
+    const group = h('input', { type: 'text', value: preview.groupName || '', placeholder: '例如：专硕 4 班班级群', maxlength: '60' });
+    const msg = h('textarea', { rows: '5', maxlength: '800' });
+    msg.value = preview.message;
+
+    const checks = preview.targets.map((t) => {
+      const box = h('input', { type: 'checkbox', checked: true });
+      const node = h('label', { class: 'check' }, box, t.name, t.studentNo ? h('small', { text: t.studentNo }) : null);
+      return { t, box, node };
+    });
+
+    const errBox = h('div', { class: 'err hidden' });
+    const setErr = (m) => { errBox.textContent = m || ''; errBox.classList.toggle('hidden', !m); };
+
+    const confirmBtn = h('button', { class: 'btn btn-primary', type: 'button' }, '确认并唤醒 WorkBuddy');
+    const copyBtn = h('button', { class: 'btn btn-ghost', type: 'button' }, '仅复制指令');
+    const cancelBtn = h('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, '取消');
+
+    async function submit(autoOpen) {
+      const targetIds = checks.filter((c) => c.box.checked).map((c) => c.t.rosterId);
+      if (!targetIds.length) return setErr('至少勾选一位要提醒的同学');
+      if (!group.value.trim()) return setErr('请填写班级微信群名称（填一次后可在「设置」里保存为默认）');
+      if (!msg.value.trim()) return setErr('提醒正文不能为空');
+      setErr('');
+      confirmBtn.disabled = true;
+      copyBtn.disabled = true;
+      let res;
+      try {
+        res = await api(`/api/collect/tasks/${encodeURIComponent(task.id)}/notify`, {
+          method: 'POST',
+          body: { groupName: group.value.trim(), message: msg.value.trim(), targetIds },
+        });
+      } catch (e) {
+        setErr(e.message || '生成通知任务失败');
+        confirmBtn.disabled = false;
+        copyBtn.disabled = false;
+        return;
+      }
+      reload();
+      if (!autoOpen && res.job.prompt) {
+        const ok = await copyText(res.job.prompt);
+        toast(ok ? '指令已复制，粘贴到 WorkBuddy 即可执行' : '复制失败，请点「复制指令」手动复制');
+      }
+      showJobCreated(body, close, res.job, autoOpen);
+    }
+
+    confirmBtn.addEventListener('click', () => submit(true));
+    copyBtn.addEventListener('click', () => submit(false));
+
+    mount(body,
+      h('h2', { text: `提醒未交同学（${preview.targets.length} 人）` }),
+      h('p', { class: 'desc', text: '确认后生成一条通知任务并唤起本机 WorkBuddy，由它打开你的微信电脑版，在群里真实 @ 未交同学并发送正文。点「确认」这一步就是你的发送决定。' }),
+      errBox,
+      h('div', { class: 'field' },
+        h('label', {}, '微信群名称', h('span', { class: 'req', text: '*' })),
+        group,
+        preview.groupName ? null : h('div', { class: 'hint', text: '还没保存默认群名。填好后到「设置 → 通知设置」保存一次，以后就会自动带出来。' })
+      ),
+      h('div', { class: 'field' },
+        h('label', { text: '提醒正文（可在下面勾选要提醒的同学）' }),
+        h('div', { class: 'checks job-targets' }, checks.map((c) => c.node))
+      ),
+      h('div', { class: 'field' }, msg),
+      h('div', { class: 'action-row row-end' }, cancelBtn, copyBtn, confirmBtn)
+    );
+    setTimeout(() => { if (!group.value) group.focus(); }, 30);
+  });
+}
+
+function showJobCreated(body, close, job, autoOpen) {
+  const names = job.targets.map((t) => t.name).join('、');
+  mount(body,
+    h('h2', { text: '通知任务已生成' }),
+    h('p', { class: 'desc', text: `已交给本机 WorkBuddy：打开微信群「${job.groupName}」，真实 @ ${names}，发送正文。执行完成后回执会自动显示在下方「通知记录」里。` }),
+    autoOpen
+      ? h('div', { class: 'notice notice-info' },
+          '如果浏览器弹出「要打开 WorkBuddy 吗？」，点「允许」。WorkBuddy 打开后如果只是把指令填进了输入框，按一下回车它就开始干活；没有反应就点下面的按钮再试一次，或者「复制指令」后到 WorkBuddy 对话里粘贴。')
+      : h('div', { class: 'notice notice-info' }, '指令已复制。切到本机 WorkBuddy，新开一个对话粘贴并回车即可。'),
+    h('div', { class: 'action-row' },
+      job.deepLink ? h('a', { class: 'btn btn-primary', href: job.deepLink }, '打开 WorkBuddy') : null,
+      h('button', {
+        class: 'btn btn-ghost', type: 'button',
+        onClick: async () => toast(await copyText(job.prompt || '') ? '指令已复制' : '复制失败'),
+      }, '复制指令'),
+      h('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, '关闭')
+    )
+  );
+
+  if (autoOpen && job.deepLink) {
+    setTimeout(() => {
+      try { window.location.href = job.deepLink; } catch { /* 浏览器拦截时用弹窗里的按钮兜底 */ }
+    }, 120);
+  }
 }

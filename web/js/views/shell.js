@@ -30,6 +30,11 @@ const ACTION_LABELS = {
   'collect.task.update': '修改收集任务',
   'collect.task.delete': '删除收集任务',
   'collect.file.delete': '删除提交文件',
+  'class.settings': '更新通知设置',
+  'notify.create': '发起微信提醒',
+  'notify.cancel': '取消通知任务',
+  'notify.claim': 'WorkBuddy 拉取通知',
+  'notify.receipt': 'WorkBuddy 写回回执',
 };
 
 export function normalizeTab(tab) {
@@ -122,8 +127,8 @@ async function renderOverview(el, { me, cls }) {
 
     const roadmap = h('div', { class: 'panel' },
       h('h2', { text: '接下来上线的模块' }),
-      h('p', { class: 'desc', text: '底座和「文档收集」已经上线；其余业务模块会按里程碑陆续接进来。' }),
-      h('div', { class: 'soon-box' }, '纸质看板 · 邮件通知 · 匿名树洞 · 名单核查 · WorkBuddy 通知（微信 / 邮箱）')
+      h('p', { class: 'desc', text: '底座、「文档收集」和「一键提醒（WorkBuddy 发微信）」已经上线；其余业务模块会按里程碑陆续接进来。' }),
+      h('div', { class: 'soon-box' }, '纸质看板 · 邮件通知 · 匿名树洞 · 名单核查 · 邮箱通知（WorkBuddy AI 邮箱）')
     );
 
     mount(el, header, stats, roadmap, recent);
@@ -258,10 +263,46 @@ function renderSettings(el, { me, cls }) {
     }
   });
 
+  /* -------- 通知设置 -------- */
+  const settings = (cls && cls.settings) || {};
+  const inGroup = h('input', { type: 'text', value: settings.wechatGroup || '', placeholder: '例如：专硕 4 班班级群', maxlength: '60' });
+  const inMail = h('input', { type: 'text', value: settings.notifyEmail || '', placeholder: '留空则只在应用内提醒（选填）', maxlength: '120', autocomplete: 'off' });
+  const saveNotify = h('button', { class: 'btn btn-primary', type: 'button' }, '保存通知设置');
+  saveNotify.addEventListener('click', async () => {
+    saveNotify.disabled = true;
+    try {
+      const res = await api('/api/class/settings', {
+        method: 'PATCH',
+        body: { wechatGroup: inGroup.value.trim(), notifyEmail: inMail.value.trim() },
+      });
+      cls.settings = res.settings;
+      inGroup.value = res.settings.wechatGroup;
+      inMail.value = res.settings.notifyEmail;
+      toast('通知设置已保存');
+    } catch (e) {
+      toast(e.message || '保存失败', 'err');
+    } finally {
+      saveNotify.disabled = false;
+    }
+  });
+
   mount(el,
     h('div', { class: 'panel' },
+      h('h2', { text: '通知设置' }),
+      h('p', { class: 'desc', text: '「一键提醒未交」会用这里的群名和「确认弹窗」里的正文，由本机 WorkBuddy 打开微信电脑版发送。群名必须和微信里显示的完全一致，否则 WorkBuddy 会停下来报告找不到群。' }),
+      h('div', { class: 'field' },
+        h('label', { text: '班级微信群名称（完整群名，含人数前的名字即可；不要填「(36)」）' }),
+        inGroup
+      ),
+      h('div', { class: 'field' },
+        h('label', { text: '班长通知邮箱（后续邮箱通知、树洞提醒用，选填）' }),
+        inMail
+      ),
+      saveNotify
+    ),
+    h('div', { class: 'panel' },
       h('h2', { text: '班级信息' }),
-      h('p', { class: 'desc', text: '当前版本这里只读展示；修改班级信息、添加多个管理员、配置通知渠道会在后续版本开放。' }),
+      h('p', { class: 'desc', text: '当前版本这里只读展示；修改班级信息、添加多个管理员会在后续版本开放。' }),
       h('dl', { class: 'kv' },
         h('dt', { text: '学校' }), h('dd', { text: cls.school || '—' }),
         h('dt', { text: '学院' }), h('dd', { text: cls.college || '—' }),

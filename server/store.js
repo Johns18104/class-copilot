@@ -39,10 +39,30 @@ export function createStore(db) {
       return Number(db.prepare('SELECT COUNT(*) AS c FROM classes').get().c);
     },
     getClass(id) {
-      return db.prepare('SELECT id, name, school, college, grade, term, public_id, is_demo, created_at FROM classes WHERE id = ?').get(id);
+      return db.prepare('SELECT id, name, school, college, grade, term, public_id, settings, is_demo, created_at FROM classes WHERE id = ?').get(id);
     },
     getClassByPublicId(publicId) {
-      return db.prepare('SELECT id, name, school, college, grade, term, public_id, created_at FROM classes WHERE public_id = ?').get(String(publicId || '')) || null;
+      return db.prepare('SELECT id, name, school, college, grade, term, public_id, settings, created_at FROM classes WHERE public_id = ?').get(String(publicId || '')) || null;
+    },
+    /** 班级通知等设置（存 classes.settings JSON） */
+    getClassSettings(classId) {
+      const row = db.prepare('SELECT settings FROM classes WHERE id = ?').get(classId);
+      const defaults = { wechatGroup: '', notifyEmail: '' };
+      if (!row) return defaults;
+      try {
+        const obj = JSON.parse(row.settings || '{}');
+        return {
+          wechatGroup: typeof obj.wechatGroup === 'string' ? obj.wechatGroup : '',
+          notifyEmail: typeof obj.notifyEmail === 'string' ? obj.notifyEmail : '',
+        };
+      } catch {
+        return defaults;
+      }
+    },
+    updateClassSettings(classId, patch) {
+      const merged = { ...store.getClassSettings(classId), ...patch };
+      db.prepare('UPDATE classes SET settings = ? WHERE id = ?').run(JSON.stringify(merged), classId);
+      return merged;
     },
     createClass({ name, school = '', college = '', grade = '', term = '', isDemo = 0 }) {
       const r = db.prepare(
@@ -336,6 +356,39 @@ export function createStore(db) {
         openTasks: Number(db.prepare("SELECT COUNT(*) AS c FROM collect_tasks WHERE class_id = ? AND status = 'open'").get(classId).c),
         fileCount: Number(db.prepare('SELECT COUNT(*) AS c FROM collect_files WHERE class_id = ? AND active = 1').get(classId).c),
       };
+    },
+
+    /* ---------------- 通知任务（outbox） ---------------- */
+    createNotifyJob({ classId, taskId = null, channel = 'wechat', token, baseUrl = '', groupName = '', message = '', targets = [], createdBy = null, createdByName = '' }) {
+      const t = now();
+      const r = db.prepare(
+        `INSERT INTO notify_jobs (class_id, task_id, channel, status, token, base_url, group_name, message, targets, created_by, created_by_name, created_at, confirmed_at)
+         VALUES (?,?,?, 'queued', ?,?,?,?,?,?,?,?,?)`
+      ).run(classId, taskId, channel, token, baseUrl, groupName, message, JSON.stringify(targets), createdBy, createdByName, t, t);
+      return Number(r.lastInsertRowid);
+    },
+    getNotifyJob(classId, id) {
+      return db.prepare('SELECT * FROM notify_jobs WHERE id = ? AND class_id = ?').get(id, classId) || null;
+    },
+    getNotifyJobByToken(token) {
+      return db.prepare('SELECT * FROM notify_jobs WHERE token = ?').get(String(token || '')) || null;
+    },
+    listNotifyJobs(classId, taskId = null, limit = 20) {
+      if (taskId) {
+        return db.prepare('SELECT * FROM notify_jobs WHERE class_id = ? AND task_id = ? ORDER BY id DESC LIMIT ?').all(classId, taskId, Number(limit));
+      }
+      return db.prepare('SELECT * FROM notify_jobs WHERE class_id = ? ORDER BY id DESC LIMIT ?').all(classId, Number(limit));
+    },
+    updateNotifyJob(id, fields) {
+      const keys = Object.keys(fields);
+      if (!keys.length) return 0;
+      const sets = keys.map((k) => `${k} = ?`).join(', ');
+      const r = db.prepare(`UPDATE notify_jobs SET ${sets} WHERE id = ?`).run(...keys.map((k) => fields[k]), id);
+      return Number(r.changes);
+    },
+    /** 执行器拉取任务时累计尝试次数 */
+    bumpNotifyAttempts(id) {
+      db.prepare('UPDATE notify_jobs SET attempts = attempts + 1 WHERE id = ?').run(id);
     },
 
     /* ---------------- 审计日志 ---------------- */

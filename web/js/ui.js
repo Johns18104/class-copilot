@@ -87,3 +87,17 @@ export async function copyText(text) {
     return false;
   }
 }
+
+/** 居中弹窗：build(bodyEl, close) 里往 bodyEl 填充内容；点遮罩或按 Esc 关闭 */
+export function openModal(build) {
+  const mask = h('div', { class: 'modal-mask' });
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const close = () => { mask.remove(); document.removeEventListener('keydown', onKey); };
+  document.addEventListener('keydown', onKey);
+  mask.addEventListener('mousedown', (e) => { if (e.target === mask) close(); });
+  const body = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' });
+  mask.appendChild(body);
+  build(body, close, mask);
+  document.body.appendChild(mask);
+  return { body, close };
+}

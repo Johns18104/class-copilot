@@ -12,6 +12,7 @@
   --danger: #d94b4b;
   --danger-weak: #fdeeee;
   --ok: #1f9d61;
+  --warn: #b45309;
   --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 8px 24px rgba(16, 24, 40, .06);
   --radius: 14px;
 }
@@ -31,6 +32,7 @@
     --danger: #ff7a7a;
     --danger-weak: #3a2023;
     --ok: #4cc38a;
+    --warn: #f0b24a;
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .35);
   }
 }
@@ -472,3 +474,34 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; justif
 .name-chip { display: flex; align-items: baseline; justify-content: center; gap: 6px; padding: 10px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 .name-chip:hover { border-color: var(--brand); color: var(--brand); background: var(--brand-weak); }
 .name-chip-no { font-size: 11px; color: var(--text-3); font-weight: 400; }
+
+/* ---------------- 通知 / 弹窗（M3） ---------------- */
+.badge-warn { color: var(--warn); border-color: currentColor; background: transparent; }
+
+.modal-mask { position: fixed; inset: 0; z-index: 100; background: rgba(15, 18, 24, .5); display: flex; align-items: center; justify-content: center; padding: 18px; }
+.modal { width: min(580px, 100%); max-height: 88vh; overflow-y: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 22px 22px 18px; }
+.modal h2 { margin: 0 0 6px; font-size: 17px; }
+.modal .desc { font-size: 13px; color: var(--text-2); margin: 0 0 12px; }
+.modal .action-row { justify-content: flex-end; margin-top: 14px; }
+.modal .notice:last-of-type { margin-bottom: 0; }
+
+.hint { font-size: 12px; color: var(--text-3); margin-top: 5px; }
+.notice { border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.6; margin: 10px 0 14px; border: 1px solid var(--line); }
+.notice-info { background: var(--brand-weak); border-color: transparent; color: var(--text); }
+
+.job-targets { margin-top: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); max-height: 176px; overflow-y: auto; }
+.job-list { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+.job-row { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel); }
+.job-main { min-width: 0; flex: 1; }
+.job-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.job-time { font-size: 12.5px; color: var(--text-3); }
+.job-title { font-weight: 600; font-size: 13.5px; }
+.job-receipt { font-size: 13px; color: var(--text-2); margin-top: 5px; white-space: pre-wrap; word-break: break-word; }
+.job-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+
+@media (max-width: 720px) {
+  .modal { padding: 18px 16px 14px; }
+  .modal .action-row { justify-content: stretch; }
+  .modal .action-row .btn { flex: 1; }
+  .job-actions { width: 100%; }
+}

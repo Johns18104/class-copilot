@@ -144,10 +144,28 @@ WorkBuddy AI 邮箱（Agent Mail，地址形如 `xxxx@agent.qq.com`）是绑定�
 | 管理员（班长 / 班委） | 账号 + 密码登录 | 可多个；后续支持添加/停用与按人日志 |
 | 同学 | 打开班级入口链接，选自己的名字 | 免登录；通过签名 cookie 记住选择，见「文档在线收集」 |
 
-## WorkBuddy 联动（M3 规划）
+## WorkBuddy 联动（M3 · 已实现微信通道）
 
-- 页面只负责沉淀数据、生成「任务指纹」（任务 ID + 动作 + 未交人数）。
-- 点击按钮后通过 `workbuddy://task?prompt=...` 深链唤起本机 WorkBuddy，prompt 只带指纹，不带整份名单（规避深链长度上限）。
-- 本机 WorkBuddy 读取 skill，自行到云端/本地服务拉最新名单，出草稿；**真人确认后**才操作微信 / AI 邮箱发送，并把回执写回。
-- 后续增加本地桥（127.0.0.1 常驻转发）实现「页面点确认 → 全自动执行 → 回执写回」。
-- 已规划的 skill 有两个：`wechat-send`（桌面微信）和 `mail-send`（WorkBuddy AI 邮箱，逐封 / BCC 群发 / 增量补发）。
+### 数据模型：`notify_jobs`
+
+- `class_id` / `task_id`：属于哪个班、哪个收集任务；`channel`：`wechat`（`email` 预留给后续）
+- `status`：`queued`（待执行）→ `sent` / `partial` / `failed`（回执写回）；`queued` 可被管理员 `cancelled`
+- `token`：44 位随机串，本机 WorkBuddy 拉取任务和写回回执的唯一凭据；`base_url`：生成本条任务时管理员访问的地址
+- `group_name`、`message`、`targets`（`[{rosterId, name, studentNo}]`）：页面确认弹窗里最终确定的发送内容
+- `created_by_name`、`created_at`、`confirmed_at`、`executed_at`、`receipt`（回执 JSON：`status/detail/sent/failed/reportedAt`）、`attempts`
+
+### 链路
+
+1. 任务详情页「一键提醒未交（N）」→ 确认弹窗（群名可改、正文可改、可取消勾选个别人）→ 点「确认并唤醒 WorkBuddy」。**这次点击即真人发送决定**，之后不再逐次询问。
+2. `POST /api/collect/tasks/:id/notify` 建 `notify_jobs` 记录并返回 `prompt` 和 `deepLink = workbuddy://task?prompt=<urlencoded>`。prompt 只有 6 行：确认声明 + 技能文档绝对路径 + 令牌 + 服务地址 + 拉取/回执两个 URL，远小于深链长度上限，**名单和正文不进深链**。
+3. 页面把 `location.href` 设为深链唤起本机 WorkBuddy；弹窗同时提供「打开 WorkBuddy」按钮（href 兜底）和「复制指令」。
+4. 本机 WorkBuddy 读 `skills/class-copilot-notify/SKILL.md` → `GET /api/notify/job/:token` 拿到群名、正文、目标和 `skillDir`（同时 `attempts + 1`，写审计 `notify.claim`）。
+5. 按技能规则操作微信电脑版（Windows 参考 / macOS 参考），成功后 `POST /api/notify/job/:token/receipt` 写回 `sent/partial/failed` 和未成功名单（写审计 `notify.receipt`）。
+6. 详情页「通知记录」每 4 秒轮询一次，有 `queued` 任务时自动刷新；每条可取消（`POST /api/notify/jobs/:id/cancel`）、可重新打开 WorkBuddy、可复制指令。
+
+### 安全与幂等
+
+- 令牌接口不需要管理员会话，但只暴露单条通知自身的字段；不返回班级名单、管理员信息。
+- 回执只能写一次（已写回再 POST 409）；`cancelled` 的令牌拉取返回 410、写回 409 —— 防止取消后误发、重复发、覆盖结果。
+- 技能硬规则：群名逐字一致、每个目标必须能唯一确认、同名歧义即停；找不到群/找不到人写 `failed`/`partial` 回执，不新建群、不改发私聊、不改正文、不发给名单外的人。
+- 后续「本地桥」（127.0.0.1 常驻转发）规划：免去浏览器外链确认、支持长内容与更长回执，本阶段先不实现。

@@ -103,3 +103,26 @@ CREATE TABLE IF NOT EXISTS collect_files (
 );
 CREATE INDEX IF NOT EXISTS idx_collect_files_task ON collect_files(task_id, active);
 CREATE INDEX IF NOT EXISTS idx_collect_files_roster ON collect_files(roster_id, active);
+
+-- 通知任务（outbox）：页面确认后生成，交给本机 WorkBuddy（微信 / AI 邮箱）执行并写回回执
+CREATE TABLE IF NOT EXISTS notify_jobs (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id        INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  task_id         INTEGER,
+  channel         TEXT NOT NULL DEFAULT 'wechat',
+  status          TEXT NOT NULL DEFAULT 'queued',   -- queued | sent | partial | failed | cancelled
+  token           TEXT NOT NULL UNIQUE,
+  base_url        TEXT NOT NULL DEFAULT '',
+  group_name      TEXT NOT NULL DEFAULT '',
+  message         TEXT NOT NULL DEFAULT '',
+  targets         TEXT NOT NULL DEFAULT '[]',
+  created_by      INTEGER,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  confirmed_at    TEXT,
+  executed_at     TEXT,
+  receipt         TEXT NOT NULL DEFAULT '',
+  attempts        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_notify_class ON notify_jobs(class_id, id);
+CREATE INDEX IF NOT EXISTS idx_notify_task ON notify_jobs(task_id, id);

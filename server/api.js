@@ -5,6 +5,7 @@ import { HttpError, fail, readJson, readBinary, parseCookies, serializeCookie, s
 import { hashPassword, verifyPassword, passwordProblem, newSessionToken, sha256Hex, signValue, verifyValue } from './security.js';
 import { parseRosterText } from './roster.js';
 import { buildZip, safeName } from './zip.js';
+import { defaultMessage, studentLink, mapNotifyJob } from './notify.js';
 
 const COOKIE_NAME = 'cc_session';
 const STUDENT_COOKIE = 'cc_stu';
@@ -84,6 +85,18 @@ export function createApi({ store, config, limiters, version }) {
     };
   }
 
+  function parseClassSettings(raw) {
+    try {
+      const o = JSON.parse(raw || '{}');
+      return {
+        wechatGroup: typeof o.wechatGroup === 'string' ? o.wechatGroup : '',
+        notifyEmail: typeof o.notifyEmail === 'string' ? o.notifyEmail : '',
+      };
+    } catch {
+      return { wechatGroup: '', notifyEmail: '' };
+    }
+  }
+
   function publicClass(c) {
     if (!c) return null;
     return {
@@ -94,9 +107,23 @@ export function createApi({ store, config, limiters, version }) {
       grade: c.grade,
       term: c.term,
       publicId: c.public_id,
+      settings: parseClassSettings(c.settings),
       isDemo: !!c.is_demo,
       createdAt: c.created_at,
     };
+  }
+
+  /** 本机 WorkBuddy 执行通知任务时访问服务的基地址 */
+  function appBase(ctx) {
+    if (config.appUrl) return config.appUrl;
+    const proto = ctx.secure ? 'https' : 'http';
+    return `${proto}://${ctx.req.headers.host || `${config.host}:${config.port}`}`;
+  }
+
+  function notifyIdParam(ctx) {
+    const id = Number(ctx.params.id);
+    if (!Number.isInteger(id) || id <= 0) fail(404, '通知任务不存在');
+    return id;
   }
 
   function mapTask(t) {
@@ -365,6 +392,29 @@ export function createApi({ store, config, limiters, version }) {
       return { ok: true, entries: store.listAudit(u.classId, 100) };
     },
 
+    /* ================= 班级设置（通知渠道） ================= */
+
+    'GET /api/class/settings': async (ctx) => {
+      const u = requireUser(ctx);
+      return { ok: true, settings: store.getClassSettings(u.classId) };
+    },
+
+    'PATCH /api/class/settings': async (ctx) => {
+      const u = requireUser(ctx);
+      const b = ctx.body || {};
+      const patch = {};
+      if ('wechatGroup' in b) patch.wechatGroup = str(b.wechatGroup, 60);
+      if ('notifyEmail' in b) {
+        const email = str(b.notifyEmail, 120);
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, '通知邮箱格式不正确');
+        patch.notifyEmail = email;
+      }
+      if (!Object.keys(patch).length) fail(400, '没有要保存的内容');
+      const settings = store.updateClassSettings(u.classId, patch);
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'class.settings', '更新通知设置');
+      return { ok: true, settings };
+    },
+
     /* ================= 文档在线收集 · 管理员 ================= */
 
     'GET /api/collect/tasks': async (ctx) => {
@@ -485,6 +535,135 @@ export function createApi({ store, config, limiters, version }) {
       let buf;
       try { buf = await fs.promises.readFile(uploadPath(file.classId, file.storedName, file.ext)); } catch { fail(404, '文件已不在服务器上'); }
       return { __raw: true, status: 200, headers: attachmentHeaders(file.ext, file.originalName), body: buf };
+    },
+
+    /* ---------- 一键提醒未交（生成通知任务并唤醒本机 WorkBuddy） ---------- */
+
+    'GET /api/collect/tasks/:id/remind': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = adminTask(ctx, u.classId);
+      const d = store.getCollectTaskDetail(u.classId, task.id);
+      const cls = store.getClass(u.classId);
+      const settings = store.getClassSettings(u.classId);
+      const baseUrl = appBase(ctx);
+      return {
+        ok: true,
+        groupName: settings.wechatGroup || '',
+        message: defaultMessage({ cls, task, baseUrl }),
+        studentLink: studentLink(baseUrl, cls),
+        targets: d.unsubmitted.map((s) => ({ rosterId: s.rosterId, name: s.name, studentNo: s.studentNo || '' })),
+      };
+    },
+
+    'POST /api/collect/tasks/:id/notify': async (ctx) => {
+      const u = requireUser(ctx);
+      const task = adminTask(ctx, u.classId);
+      const b = ctx.body || {};
+      const channel = String(b.channel || 'wechat');
+      if (channel !== 'wechat') fail(400, '目前只支持微信群通知');
+      const groupName = str(b.groupName, 60);
+      if (!groupName) fail(400, '请填写班级微信群名称（可在「设置」里保存默认群名）');
+      const message = str(b.message, 800);
+      if (!message) fail(400, '提醒正文不能为空');
+      const d = store.getCollectTaskDetail(u.classId, task.id);
+      const targetIds = Array.isArray(b.targetIds)
+        ? [...new Set(b.targetIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))]
+        : d.unsubmitted.map((s) => s.rosterId);
+      if (!targetIds.length) fail(400, '没有选择要提醒的同学');
+      const unsub = new Map(d.unsubmitted.map((s) => [s.rosterId, s]));
+      const targets = [];
+      for (const id of targetIds) {
+        const s = unsub.get(id);
+        if (!s) fail(400, '只能提醒这个任务里还没交的同学（名单可能刚变化，请刷新页面重试）');
+        targets.push({ rosterId: s.rosterId, name: s.name, studentNo: s.studentNo || '' });
+      }
+      const baseUrl = appBase(ctx);
+      const jobId = store.createNotifyJob({
+        classId: u.classId, taskId: task.id, channel, token: newSessionToken(),
+        baseUrl, groupName, message, targets, createdBy: u.id, createdByName: u.displayName,
+      });
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'notify.create', `发起微信群提醒：「${task.title}」未交 ${targets.length} 人（群：${groupName}）`);
+      const job = store.getNotifyJob(u.classId, jobId);
+      return { ok: true, job: mapNotifyJob(job, { includePrompt: true, baseUrl, root: config.root }) };
+    },
+
+    'GET /api/notify/jobs': async (ctx) => {
+      const u = requireUser(ctx);
+      const raw = ctx.url.searchParams.get('taskId');
+      let taskId = null;
+      if (raw !== null && raw !== '') {
+        taskId = Number(raw);
+        if (!Number.isInteger(taskId) || taskId <= 0) fail(400, '参数不正确');
+      }
+      const rows = store.listNotifyJobs(u.classId, taskId, 20);
+      return {
+        ok: true,
+        jobs: rows.map((r) => mapNotifyJob(r, { includePrompt: true, baseUrl: appBase(ctx), root: config.root })),
+      };
+    },
+
+    'POST /api/notify/jobs/:id/cancel': async (ctx) => {
+      const u = requireUser(ctx);
+      const id = notifyIdParam(ctx);
+      const job = store.getNotifyJob(u.classId, id);
+      if (!job) fail(404, '通知任务不存在');
+      if (job.status !== 'queued') fail(409, '这条通知已经开始执行或已结束，不能取消');
+      store.updateNotifyJob(id, { status: 'cancelled', executed_at: store.now() });
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'notify.cancel', `取消通知 #${id}`);
+      return { ok: true, job: mapNotifyJob(store.getNotifyJob(u.classId, id)) };
+    },
+
+    /* ---------- 给本机 WorkBuddy 执行器用的令牌接口（不需要管理员会话，令牌本身就是凭据） ---------- */
+
+    'GET /api/notify/job/:token': async (ctx) => {
+      const job = store.getNotifyJobByToken(ctx.params.token);
+      if (!job) fail(404, '通知任务不存在或令牌无效');
+      if (job.status === 'cancelled') fail(410, '这条通知已被取消，不要发送');
+      const cls = store.getClass(job.class_id);
+      const baseUrl = config.appUrl || job.base_url || appBase(ctx);
+      let targets = [];
+      try { targets = JSON.parse(job.targets || '[]'); } catch { targets = []; }
+      if (job.status === 'queued') {
+        store.bumpNotifyAttempts(job.id);
+        store.audit(job.class_id, { name: 'WorkBuddy（本机助手）' }, 'notify.claim', `执行器拉取通知 #${job.id}（${job.group_name}，${targets.length} 人）`);
+      }
+      return {
+        ok: true,
+        job: {
+          id: job.id,
+          status: job.status,
+          alreadyHandled: job.status !== 'queued',
+          channel: job.channel,
+          groupName: job.group_name,
+          message: job.message,
+          targets,
+          taskTitle: (() => { const t = job.task_id ? store.getCollectTask(job.class_id, job.task_id) : null; return t ? t.title : ''; })(),
+          className: cls ? cls.name : '',
+          school: cls ? cls.school : '',
+          studentLink: cls ? studentLink(baseUrl, cls) : '',
+          skillDir: path.join(config.root, 'skills', 'class-copilot-notify'),
+          createdAt: job.created_at,
+        },
+      };
+    },
+
+    'POST /api/notify/job/:token/receipt': async (ctx) => {
+      const job = store.getNotifyJobByToken(ctx.params.token);
+      if (!job) fail(404, '通知任务不存在或令牌无效');
+      if (job.status === 'cancelled') fail(409, '这条通知已被取消，回执没有记录');
+      if (job.status !== 'queued') fail(409, '这条通知已经写回过结果');
+      const b = ctx.body || {};
+      const status = String(b.status || '');
+      if (!['sent', 'partial', 'failed'].includes(status)) fail(400, 'status 只能是 sent / partial / failed');
+      const sent = Array.isArray(b.sent) ? b.sent.map((x) => String(x).slice(0, 60)).slice(0, 300) : [];
+      const failed = Array.isArray(b.failed)
+        ? b.failed.slice(0, 300).map((f) => ({ name: String(f && f.name || '').slice(0, 60), reason: String(f && f.reason || '').slice(0, 200) }))
+        : [];
+      const detail = str(b.detail, 500);
+      const receipt = { status, detail, sent, failed, reportedAt: store.now() };
+      store.updateNotifyJob(job.id, { status, receipt: JSON.stringify(receipt), executed_at: receipt.reportedAt });
+      store.audit(job.class_id, { name: 'WorkBuddy（本机助手）' }, 'notify.receipt', `通知 #${job.id} 回执：${status}${detail ? `（${detail.slice(0, 160)}）` : ''}`);
+      return { ok: true, job: mapNotifyJob(store.getNotifyJob(job.class_id, job.id)) };
     },
 
     'GET /api/collect/tasks/:id/zip': async (ctx) => {
