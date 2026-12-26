@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, copyText, openModal } from '../ui.js';
+import { h, mount, toast, fmtTime, copyText, openModal, isDemo, writable } from '../ui.js';
 import { openJobCreated, showManualCopy } from '../notify-ui.js';
 
 /**
@@ -41,6 +41,7 @@ function isActiveSend(s) {
 }
 
 export function renderMail(el, { cls }) {
+  const demo = isDemo();
   const timers = new Set();
   function later(fn, ms) {
     const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
@@ -195,8 +196,9 @@ export function renderMail(el, { cls }) {
     { id: 'records', label: '汇总与记录' },
     { id: 'settings', label: '发信设置' },
   ];
+  const visiblePanes = demo ? PANES.filter((p) => p.id === 'records' || p.id === 'settings') : PANES;
   const tabBtns = {};
-  let activeTab = 'notice';
+  let activeTab = demo ? 'records' : 'notice';
 
   const heroPanel = h('div', { class: 'panel' },
     h('div', { class: 'hero' },
@@ -204,7 +206,7 @@ export function renderMail(el, { cls }) {
       h('div', { class: 'hero-meta', text: '直达同学邮箱：普通通知逐人单独一封（互不可见）；信息确认给每位同学一个专属链接，核对 / 修改后自动汇总，可导出 CSV、一键提醒未提交。配了 SMTP 发件账号由服务器直接发送（多账号轮发），没配则交给本机 WorkBuddy 用 AI 邮箱逐人发送。' })
     )
   );
-  const tabsBar = h('div', { class: 'seg-tabs mail-tabs' }, PANES.map((p) => {
+  const tabsBar = h('div', { class: 'seg-tabs mail-tabs' }, visiblePanes.map((p) => {
     const b = h('button', { class: 'seg-tab', type: 'button', 'data-pane': p.id, onClick: () => switchTab(p.id) }, p.label);
     tabBtns[p.id] = b;
     return b;
@@ -600,12 +602,12 @@ export function renderMail(el, { cls }) {
     const actions = h('div', { class: 'job-actions' },
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => toggleCampaign(c) }, open ? '收起明细' : '查看明细'),
       h('a', { class: 'btn btn-ghost btn-sm', href: `/api/mail/campaigns/${c.id}/csv`, download: `信息确认-${String(c.title || '').replace(/[\\/:*?"<>|\r\n]/g, '_')}.csv` }, '导出 CSV'),
-      h('button', {
+      ...writable(h('button', {
         class: 'btn btn-primary btn-sm', type: 'button', disabled: c.total - c.ok <= 0,
         title: c.total - c.ok <= 0 ? '所有同学都已确认' : '',
         onClick: (e) => remindCampaign(c, e.currentTarget),
-      }, '提醒未提交'),
-      h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button', onClick: () => deleteCampaign(c) }, '删除')
+      }, '提醒未提交')),
+      ...writable(h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button', onClick: () => deleteCampaign(c) }, '删除'))
     );
     const metaBits = [fmtTime(c.createdAt), c.createdBy ? `创建人 ${c.createdBy}` : ''].filter(Boolean).join(' · ');
     return h('div', { class: 'mail-cmp' },
@@ -790,10 +792,10 @@ export function renderMail(el, { cls }) {
     const actions = h('div', { class: 'job-actions' },
       h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => toggleSend(s.id) }, open ? '收起明细' : '查看明细')
     );
-    if (s.failed > 0 && !active) {
+    if (s.failed > 0 && !active && !demo) {
       actions.appendChild(h('button', { class: 'btn btn-primary btn-sm', type: 'button', onClick: (e) => resendSend(s, e.currentTarget) }, `补发未收到的 ${s.failed} 位`));
     }
-    if (s.channel === 'workbuddy' && s.status === 'queued') {
+    if (s.channel === 'workbuddy' && s.status === 'queued' && !demo) {
       actions.appendChild(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: (e) => cancelSendFromList(s, e.currentTarget) }, '取消'));
     }
     if (jobQueued) {
@@ -978,9 +980,9 @@ export function renderMail(el, { cls }) {
         tr ? h('div', { class: tr.ok ? 'mail-acc-result is-ok' : 'mail-acc-result is-err', text: tr.text }) : null
       ),
       h('div', { class: 'job-actions' },
-        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => startEditAcc(a) }, '编辑'),
-        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: (e) => testAcc(a, e.currentTarget) }, '检测'),
-        h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button', onClick: () => deleteAcc(a) }, '删除')
+        ...writable(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => startEditAcc(a) }, '编辑')),
+        ...writable(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: (e) => testAcc(a, e.currentTarget) }, '检测')),
+        ...writable(h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button', onClick: () => deleteAcc(a) }, '删除'))
       )
     );
   }
@@ -1096,9 +1098,10 @@ export function renderMail(el, { cls }) {
       h('h2', { text: '发信设置' }),
       h('p', { class: 'desc', text: '可以在这里配置一个或多个 SMTP 发件账号：发信时账号按列表顺序轮流作为主发账号（第 1 封用账号 1、第 2 封用账号 2…），某个账号失败会自动切到下一个重试；每个账号整批只登录一次（长连接复用），每封间隔约 2.5 秒，降低 535 登录频繁风控。一个账号都不配时，发信会自动改走 WorkBuddy AI 邮箱（由本机 WorkBuddy 逐人发送）。' }),
       settingsChannel,
+      demo ? h('div', { class: 'hint', text: '演示模式只读：发信设置不可修改，也不能检测或删除账号。' }) : null,
       accEmpty,
       accList,
-      accForm
+      ...writable(accForm)
     )
   );
 
@@ -1141,7 +1144,7 @@ export function renderMail(el, { cls }) {
     activeTab = name;
     for (const p of PANES) {
       panes[p.id].hidden = p.id !== name;
-      tabBtns[p.id].classList.toggle('active', p.id === name);
+      if (tabBtns[p.id]) tabBtns[p.id].classList.toggle('active', p.id === name);
     }
     if (name === 'records') {
       startRecordsPoll();
@@ -1160,7 +1163,8 @@ export function renderMail(el, { cls }) {
 
   mount(el, heroPanel, tabsBar, noticePane, confirmPane, recordsPane, settingsPane);
 
-  tabBtns.notice.classList.add('active');
+  if (demo) switchTab('records');
+  else tabBtns.notice.classList.add('active');
   updateChannelHints();
   resetAccForm();
   refreshMeta();

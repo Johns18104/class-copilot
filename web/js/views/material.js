@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, copyText } from '../ui.js';
+import { h, mount, toast, fmtTime, copyText, isDemo, writable } from '../ui.js';
 
 /* 纸质材料收发统计（管理端）：任务 / 状态标签 / 一键提醒 / 任务名单
  * 模型沿用旧看板：状态挂在每个任务上，含 名称 + 颜色 + 是否计入「已交/已发」；
@@ -47,6 +47,7 @@ function toLocalInput(iso) {
 }
 
 export function renderMaterial(el, { cls }) {
+  const demo = isDemo();
   let panel = null;
   let selectedTaskId = null;
   let editingTaskId = '';
@@ -205,6 +206,7 @@ export function renderMaterial(el, { cls }) {
       b.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
       return b;
     };
+    if (!demo) {
     acts.appendChild(btn(t.pinned ? '取消置顶' : '置顶', '', () => run(
       () => api(`/api/material/tasks/${t.id}/pin`, { method: 'POST', body: { pinned: !t.pinned } }),
       t.pinned ? '已取消置顶' : '已置顶，看板默认显示它'
@@ -227,6 +229,7 @@ export function renderMaterial(el, { cls }) {
       if (editingTaskId === t.id) clearTaskForm();
       run(() => api(`/api/material/tasks/${t.id}`, { method: 'DELETE' }), `已删除「${t.title}」`, selectedTaskId === t.id ? null : selectedTaskId);
     }));
+    }
 
     mount(card,
       h('div', { class: 'mat-task-head' },
@@ -237,7 +240,7 @@ export function renderMaterial(el, { cls }) {
         t.id === selectedTaskId ? h('span', { class: 'badge badge-brand', text: '当前' }) : null
       ),
       h('div', { class: 'mat-task-sub', text: `已点选 ${t.marked} / ${t.rosterN} 人 · 创建于 ${fmtTime(t.createdAt) || '—'}${t.autoCloseAt ? ` · 自动关闭 ${fmtLocal(t.autoCloseAt)}` : ''}` }),
-      acts
+      demo ? null : acts
     );
     card.addEventListener('click', () => selectTask(t.id));
     card.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectTask(t.id); } });
@@ -355,9 +358,9 @@ export function renderMaterial(el, { cls }) {
     if (s.builtin) tags.push(h('span', { class: 'badge', text: '默认 · 不可修改' }));
     if (s.isDone && type !== 'other') tags.push(h('span', { class: 'badge badge-ok', text: DONE_LABEL[type] }));
 
-    // 默认状态（内置）锁定：不渲染编辑 / 删除按钮，只保留「默认 · 不可修改」徽标
+    // 默认状态（内置）锁定：不渲染编辑 / 删除按钮，只保留「默认 · 不可修改」徽标；演示模式全部只读
     let acts = null;
-    if (!s.builtin) {
+    if (!s.builtin && !demo) {
       acts = h('div', { class: 'mat-status-acts' });
       acts.appendChild(h('button', {
         class: 'btn btn-ghost btn-sm', type: 'button',
@@ -431,6 +434,10 @@ export function renderMaterial(el, { cls }) {
   /* ---------------- 一键提醒 ---------------- */
   function renderRemind() {
     const cur = taskById(selectedTaskId);
+    if (demo) {
+      mount(remindBox, h('div', { class: 'hint', text: '演示模式只读：一键提醒（生成给 WorkBuddy 的群发指令）已关闭，不能外发消息。' }));
+      return;
+    }
     if (!cur || !panel.detail) {
       mount(remindBox, h('div', { class: 'empty', text: '先在上方任务列表里选中一个任务。' }));
       return;
@@ -496,7 +503,7 @@ export function renderMaterial(el, { cls }) {
     const current = new Set(panel.rosterIds);
     const isAll = panel.rosterIds.length === panel.roster.length && panel.roster.every((r) => current.has(r.id));
     const checks = panel.roster.map((r) => {
-      const box = h('input', { type: 'checkbox', checked: current.has(r.id) });
+      const box = h('input', { type: 'checkbox', checked: current.has(r.id), disabled: demo });
       const node = h('label', { class: 'check' }, box, `${r.name}${r.studentNo ? `（${r.studentNo}）` : ''}`);
       return { r, box, node };
     });
@@ -513,16 +520,18 @@ export function renderMaterial(el, { cls }) {
     }
 
     mount(rosterBox,
-      h('p', { class: 'desc', text: '每个任务默认使用全班名单；只收 / 只发部分同学时，取消勾选不需要的人再保存，只影响这个任务（被移出同学在该任务下的点选记录会一并清除）。' }),
+      h('p', { class: 'desc', text: demo
+        ? '每个任务默认使用全班名单；演示模式只读，任务名单不可调整。'
+        : '每个任务默认使用全班名单；只收 / 只发部分同学时，取消勾选不需要的人再保存，只影响这个任务（被移出同学在该任务下的点选记录会一并清除）。' }),
       h('div', { class: 'mat-roster-info' },
         h('strong', { text: cur.title }),
         h('span', { class: 'muted', text: ` · 共 ${panel.rosterIds.length} 人（${isAll ? '全班名单' : '自定义名单'}）` })
       ),
       h('div', { class: 'mat-roster-checks' }, checks.map((c) => c.node)),
-      h('div', { class: 'action-row mat-actions' },
+      ...writable(h('div', { class: 'action-row mat-actions' },
         h('button', { class: 'btn btn-primary btn-sm', type: 'button', onClick: saveRoster }, '保存该任务名单'),
         h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: restoreRoster }, '恢复为全班名单')
-      )
+      ))
     );
   }
 
@@ -542,16 +551,18 @@ export function renderMaterial(el, { cls }) {
         h('div', { class: 'hero-title', text: '纸质材料收发统计' }),
         h('div', { class: 'hero-meta', text: '纸质材料不用传文件，班委在手机上点同学名字选状态，多人免登录共同维护同一份数据。分「收集 / 发放 / 其他」三种任务，每个任务各自一套状态，互不影响。' })
       ),
-      boardLink ? h('div', { class: 'link-box' },
-        h('div', { class: 'link-label', text: '班委端链接（免登录，发到班委群即可；不想让班委看到的已关闭任务，这里不会出现）' }),
-        h('div', { class: 'link-row' },
-          linkInput,
-          copyLinkBtn,
-          h('a', { class: 'btn btn-ghost btn-sm', href: `#/m/${cls.publicId}`, target: '_blank', rel: 'noopener' }, '打开班委端')
-        )
-      ) : h('div', { class: 'hint', text: '班级公开编号还没生成，无法生成班委端链接。' }),
+      demo
+        ? h('div', { class: 'hint', text: '演示模式只读：任务卡片可点选查看，新建 / 编辑 / 关闭 / 重置 / 删除与班委端链接已隐藏。' })
+        : (boardLink ? h('div', { class: 'link-box' },
+          h('div', { class: 'link-label', text: '班委端链接（免登录，发到班委群即可；不想让班委看到的已关闭任务，这里不会出现）' }),
+          h('div', { class: 'link-row' },
+            linkInput,
+            copyLinkBtn,
+            h('a', { class: 'btn btn-ghost btn-sm', href: `#/m/${cls.publicId}`, target: '_blank', rel: 'noopener' }, '打开班委端')
+          )
+        ) : h('div', { class: 'hint', text: '班级公开编号还没生成，无法生成班委端链接。' })),
 
-      h('div', { class: 'mat-form' },
+      ...writable(h('div', { class: 'mat-form' },
         h('div', { class: 'field' },
           h('label', {}, '任务名称', h('span', { class: 'req', text: '*' })),
           titleInput
@@ -580,7 +591,7 @@ export function renderMaterial(el, { cls }) {
           autoHint
         ),
         h('div', { class: 'action-row' }, saveTaskBtn, cancelTaskBtn)
-      )
+      ))
     ),
 
     h('div', { class: 'panel' },
@@ -594,7 +605,7 @@ export function renderMaterial(el, { cls }) {
       statusDesc,
       h('div', { class: 'mat-status-hint', text: '每个任务各自一套状态，互不影响。改状态名称不改 id，已点选记录不受影响。' }),
       statusListBox,
-      h('div', { class: 'mat-form' },
+      ...writable(h('div', { class: 'mat-form' },
         h('div', { class: 'field' },
           h('label', { text: '为当前任务新增状态' }),
           newStatusInput
@@ -604,7 +615,7 @@ export function renderMaterial(el, { cls }) {
           newStatusDoneWrap,
           addStatusBtn
         )
-      )
+      ))
     ),
 
     h('div', { class: 'panel' },

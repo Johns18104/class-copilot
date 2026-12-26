@@ -6,6 +6,7 @@ import { createStore } from './store.js';
 import { createStorage } from './storage.js';
 import { createLimiter } from './ratelimit.js';
 import { createApi } from './api.js';
+import { createDemoWorld } from './demo.js';
 
 let config;
 try {
@@ -37,6 +38,38 @@ const limiters = {
 
 const api = createApi({ store, config, limiters, storage, version: config.version });
 
+/* ---------- 演示模式（?demo=1）：独立内存库 + 虚构数据，只读浏览，不碰真实数据 ---------- */
+let demoWorld = null;
+try {
+  demoWorld = await createDemoWorld({ config, version: config.version });
+} catch (err) {
+  console.error(`演示模式初始化失败（不影响正常使用，只是 /?demo=1 不可用）：${err.message}`);
+}
+
+const DEMO_COOKIE = 'cc_demo';
+function isSecureReq(req) {
+  if (config.cookieSecure) return true;
+  if (typeof req.socket.encrypted === 'boolean' && req.socket.encrypted) return true;
+  return config.trustProxy && req.headers['x-forwarded-proto'] === 'https';
+}
+function hasDemoCookie(req) {
+  return /(?:^|;\s*)cc_demo=1(?:;|$)/.test(String(req.headers.cookie || ''));
+}
+/** 这次请求是否走演示模式：?demo=1 进入，?demo=0 退出，其余看 cc_demo 会话 cookie */
+function wantsDemo(req, url) {
+  if (!demoWorld) return false;
+  const q = url.searchParams.get('demo');
+  if (q === '1') return true;
+  if (q === '0') return false;
+  return hasDemoCookie(req);
+}
+function demoCookieHeader(req, on) {
+  const secure = isSecureReq(req) ? '; Secure' : '';
+  return on
+    ? `${DEMO_COOKIE}=1; Path=/; HttpOnly; SameSite=Lax${secure}`
+    : `${DEMO_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -59,7 +92,7 @@ const SECURITY_HEADERS = {
 
 const webRoot = path.resolve(config.webDir);
 
-function serveStatic(req, res, pathname) {
+function serveStatic(req, res, pathname, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { Allow: 'GET, HEAD', ...SECURITY_HEADERS });
     res.end('Method Not Allowed');
@@ -91,11 +124,19 @@ function serveStatic(req, res, pathname) {
       return;
     }
     const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+    const extra = {};
+    // 首页带 ?demo=1 进入演示（写会话 cookie，后续接口与下载都自动走演示模式）；?demo=0 退出
+    if (pathname === '/' || pathname === '/index.html') {
+      const demoParam = url && url.searchParams.get('demo');
+      if (demoParam === '1' && demoWorld) extra['Set-Cookie'] = demoCookieHeader(req, true);
+      else if (demoParam === '0') extra['Set-Cookie'] = demoCookieHeader(req, false);
+    }
     res.writeHead(200, {
       'Content-Type': type,
       'Content-Length': buf.length,
       'Cache-Control': 'no-cache',
       ...SECURITY_HEADERS,
+      ...extra,
     });
     res.end(req.method === 'HEAD' ? undefined : buf);
   });
@@ -111,10 +152,12 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-    api.handle(req, res, url);
+    // /api/health 永远反映真实服务状态；其余接口在演示模式下由独立的内存演示实例处理
+    if (url.pathname !== '/api/health' && wantsDemo(req, url)) demoWorld.api.handle(req, res, url);
+    else api.handle(req, res, url);
     return;
   }
-  serveStatic(req, res, url.pathname);
+  serveStatic(req, res, url.pathname, url);
 });
 
 server.on('error', (err) => {
@@ -138,6 +181,7 @@ server.listen(config.port, config.host, () => {
   } else {
     console.log('文件存储：本地磁盘（uploads/）');
   }
+  if (demoWorld) console.log('演示模式：访问 /?demo=1 可只读浏览虚构示例数据（独立内存数据库，不影响本机真实数据）');
   if (config.trustProxy) console.log('反向代理模式：已信任 X-Forwarded-For / X-Forwarded-Proto');
   if (config.host !== '127.0.0.1' && config.host !== 'localhost' && config.host !== '::1' && !config.trustProxy) {
     console.log('提示：当前监听非本机地址；如果放在 HTTPS 反向代理后面，请设置 TRUST_PROXY=1 和 APP_URL=https://你的域名');

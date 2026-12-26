@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, openModal } from '../ui.js';
+import { h, mount, toast, fmtTime, openModal, isDemo, writable } from '../ui.js';
 import { openJobCreated } from '../notify-ui.js';
 import { renderCollect } from './collect.js';
 import { renderMaterial } from './material.js';
@@ -77,6 +77,7 @@ export function normalizeTab(tab) {
 }
 
 export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
+  const demo = isDemo();
   const cls = classInfo || {};
   const current = TABS.find((t) => t.id === tab) || TABS[0];
   const classLine = [cls.school, cls.college, cls.grade, cls.name].filter(Boolean).join(' · ') || '班级';
@@ -104,12 +105,21 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
         h('div', { class: 'side-foot' },
           h('div', {},
             h('div', { class: 'me-name', text: me.displayName }),
-            h('div', { class: 'me-role', text: `${me.role === 'owner' ? '主管理员' : '管理员'} · ${me.username}` })
+            h('div', { class: 'me-role', text: demo ? '演示账号 · 只读浏览' : `${me.role === 'owner' ? '主管理员' : '管理员'} · ${me.username}` })
           ),
-          h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: onLogout }, '退出登录')
+          demo
+            ? h('a', { class: 'btn btn-ghost btn-sm', href: '/?demo=0' }, '退出演示')
+            : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: onLogout }, '退出登录')
         )
       ),
       h('main', { class: 'main' },
+        demo
+          ? h('div', { class: 'demo-banner', role: 'status' },
+              h('span', { class: 'demo-tag', text: '演示模式' }),
+              h('span', { class: 'demo-banner-text', text: '只读浏览：页面中的班级、名单与文件均为虚构示例，不能修改、上传或发送。' }),
+              h('a', { class: 'demo-exit', href: '/?demo=0' }, '退出演示')
+            )
+          : null,
         h('header', { class: 'topbar' },
           h('div', { class: 'crumb', text: current.label }),
           h('div', { class: 'topbar-class', text: classLine })
@@ -184,12 +194,12 @@ async function renderOverview(el, { me, cls }) {
     );
 
     const roadmap = h('div', { class: 'panel' },
-      h('h2', { text: '接下来上线的模块' }),
-      h('p', { class: 'desc', text: '底座、文档收集、一键提醒（微信群 / 邮箱）、纸质材料收发统计、邮件通知、匿名树洞、名单核查、云托管适配已经上线；演示模式会按里程碑陆续接进来。' }),
-      h('div', { class: 'soon-box' }, '演示模式（规划中）')
+      h('h2', { text: '只读演示模式' }),
+      h('p', { class: 'desc', text: '想给别人看看效果、又不想动真实数据：打开演示模式会进入一个内置的虚构示范班（独立内存数据，只读浏览，不能修改或发送，也不影响本机真实班级）。' }),
+      h('div', { class: 'action-row' }, h('a', { class: 'btn btn-ghost btn-sm', href: '/?demo=1' }, '打开演示模式（只读）'))
     );
 
-    mount(el, header, stats, roadmap, recent);
+    mount(el, header, stats, ...writable(roadmap), recent);
   } catch (e) {
     toast(e.message || '加载失败', 'err');
     mount(el, header, h('div', { class: 'panel' }, h('div', { class: 'empty', text: e.message || '加载失败' })));
@@ -262,12 +272,14 @@ async function renderRoster(el) {
       ),
       listWrap
     ),
-    h('div', { class: 'panel' },
+    ...writable(h('div', { class: 'panel' },
       h('h2', { text: '继续导入名单' }),
-      h('p', { class: 'desc', text: '每行一人：学号 姓名 邮箱 手机（邮箱、手机、学号都可以省略）；重复的人会自动跳过。' }),
-      textarea,
-      h('div', { class: 'row row-between' }, msgEl, btn)
-    )
+      h('div', { class: 'notice' },
+        h('p', { class: 'desc', text: '每行一人：学号 姓名 邮箱 手机（邮箱、手机、学号都可以省略）；重复的人会自动跳过。' }),
+        textarea,
+        h('div', { class: 'row row-between' }, msgEl, btn)
+      )
+    ))
   );
 
   await load();
@@ -301,6 +313,7 @@ async function renderAudit(el) {
 
 /* ---------------- 设置 ---------------- */
 function renderSettings(el, { me, cls }) {
+  const demo = isDemo();
   const cur = h('input', { type: 'password', placeholder: '当前密码', autocomplete: 'current-password' });
   const n1 = h('input', { type: 'password', placeholder: '新密码（至少 8 位）', autocomplete: 'new-password' });
   const n2 = h('input', { type: 'password', placeholder: '再输一次新密码', autocomplete: 'new-password' });
@@ -323,8 +336,8 @@ function renderSettings(el, { me, cls }) {
 
   /* -------- 通知设置 -------- */
   const settings = (cls && cls.settings) || {};
-  const inGroup = h('input', { type: 'text', value: settings.wechatGroup || '', placeholder: '例如：专硕 4 班班级群', maxlength: '60' });
-  const inMail = h('input', { type: 'text', value: settings.notifyEmail || '', placeholder: '你的邮箱，用于接收测试邮件 / 系统提醒（选填）', maxlength: '120', autocomplete: 'off' });
+  const inGroup = h('input', { type: 'text', value: settings.wechatGroup || '', placeholder: '例如：专硕 4 班班级群', maxlength: '60', disabled: demo });
+  const inMail = h('input', { type: 'text', value: settings.notifyEmail || '', placeholder: '你的邮箱，用于接收测试邮件 / 系统提醒（选填）', maxlength: '120', autocomplete: 'off', disabled: demo });
   const saveNotify = h('button', { class: 'btn btn-primary', type: 'button' }, '保存通知设置');
   saveNotify.addEventListener('click', async () => {
     saveNotify.disabled = true;
@@ -395,7 +408,8 @@ function renderSettings(el, { me, cls }) {
         h('label', { text: '通知邮箱（接收测试邮件、匿名树洞新来信提醒，选填）' }),
         inMail
       ),
-      h('div', { class: 'action-row' }, saveNotify, testMailBtn),
+      writable(h('div', { class: 'action-row' }, saveNotify, testMailBtn)),
+      demo ? h('div', { class: 'hint', text: '演示模式只读：通知设置不可修改，也不能发送测试邮件。' }) : null,
       testMailStatus,
       h('div', { class: 'hint', text: '「发送测试邮件」会用本机 WorkBuddy 的 AI 邮箱（WorkBuddy AI 邮箱 / Agent Mail）发到上面的通知邮箱；点击后会生成一条测试通知任务并弹出确认弹窗，按弹窗提示让本机 WorkBuddy 执行即可。提醒未交同学时，在「一键提醒未交」弹窗里把发送渠道切成「邮箱」就会逐人发到名单里的同学邮箱（BCC 密送，一封邮件）。需要直连 SMTP 发件账号（发通知、信息确认等）请到「邮件通知 → 发信设置」配置；不配置时这些邮件也会走 WorkBuddy AI 邮箱逐人发送。' })
     ),
@@ -411,7 +425,7 @@ function renderSettings(el, { me, cls }) {
         h('dt', { text: '当前账号' }), h('dd', { text: `${me.displayName}（${me.username}）` })
       )
     ),
-    h('div', { class: 'panel' },
+    ...writable(h('div', { class: 'panel' },
       h('h2', { text: '修改密码' }),
       h('p', { class: 'desc', text: '修改成功后，这个账号在其他设备上的登录会全部失效，只保留当前设备。' }),
       h('div', { class: 'field' }, cur),
@@ -420,6 +434,6 @@ function renderSettings(el, { me, cls }) {
         h('div', { class: 'field' }, n2)
       ),
       btn
-    )
+    ))
   );
 }

@@ -1,5 +1,5 @@
 import { api, apiUpload } from '../api.js';
-import { h, mount, toast, fmtTime, copyText, openModal } from '../ui.js';
+import { h, mount, toast, fmtTime, copyText, openModal, isDemo, writable } from '../ui.js';
 
 /**
  * 名单核查（M4.4）：复刻旧版「名单核查」玩法并接入班级名单与账号体系。
@@ -51,6 +51,7 @@ function statBox(ref, label, cls = '') {
 }
 
 export async function renderNamecheck(el, { cls } = {}) {
+  const demo = isDemo();
   const selKey = `${LS.sel}_${(cls && cls.id) || 0}`;
   const state = {
     tasks: [], selId: Number(localStorage.getItem(selKey)) || null,
@@ -79,7 +80,7 @@ export async function renderNamecheck(el, { cls } = {}) {
     h('h2', {}, '① 核对任务 ', taskCnt),
     h('p', { class: 'desc', text: '每个核对事项建一个任务（如「承诺书接龙扣1」），互相独立、各自记名单和进度。全员核对完成自动关闭，也可以随时手动关闭；名单有重名时按学号请人工确认。' }),
     taskListEl,
-    h('div', { class: 'action-row nc-mt' }, btnNew)
+    ...writable(h('div', { class: 'action-row nc-mt' }, btnNew))
   );
 
   /* ---------- ② 录入 ---------- */
@@ -173,13 +174,13 @@ export async function renderNamecheck(el, { cls } = {}) {
   const dupList = h('div', {});
   const dupGroup = h('div', { class: 'nc-group nc-dup-group hidden' }, h('div', { class: 'nc-group-title', text: '⚠️ 重名待人工确认（识别到同名多人，请按学号点选确认）' }), dupList);
   const missingChips = h('div', { class: 'nc-chips' });
-  const gMissing = h('div', { class: 'nc-group' }, h('div', { class: 'nc-group-title', text: '还差（还没核对）—— 点名字可手动标记已核对' }), missingChips);
+  const gMissing = h('div', { class: 'nc-group' }, h('div', { class: 'nc-group-title', text: demo ? '还差（还没核对）' : '还差（还没核对）—— 点名字可手动标记已核对' }), missingChips);
   const foundChips = h('div', { class: 'nc-chips' });
   const gFound = h('div', { class: 'nc-group' }, h('div', { class: 'nc-group-title', text: '已核对' }), foundChips);
   const extraCnt = h('b', { text: '0' });
   const extraChips = h('div', { class: 'nc-chips' });
   const gExtra = h('div', { class: 'nc-group' },
-    h('div', { class: 'nc-group-title' }, '🤔 识别到、但不在名单里的名字（', extraCnt, '）——请抽空人工确认：是真实名单外人员点「＋加入名单」；是识别误差点「忽略」。确认完之前会一直留在这里，不会消失。'),
+    h('div', { class: 'nc-group-title' }, '🤔 识别到、但不在名单里的名字（', extraCnt, demo ? '）—— 演示模式只读，不能加入名单或忽略。' : '）——请抽空人工确认：是真实名单外人员点「＋加入名单」；是识别误差点「忽略」。确认完之前会一直留在这里，不会消失。'),
     extraChips
   );
   const emptyEl = h('div', { class: 'nc-done-empty hidden', text: '全员核对完成 🎉' });
@@ -219,14 +220,14 @@ export async function renderNamecheck(el, { cls } = {}) {
       statBox(stMiss, '还差', 'is-miss')
     ),
     dupGroup, gMissing, gFound, gExtra, emptyEl, batchLog, resultText,
-    h('div', { class: 'action-row nc-mt' }, btnCopyResult, btnExportTable, btnCloseTask, btnReopenTask),
+    h('div', { class: 'action-row nc-mt' }, btnCopyResult, ...writable(btnExportTable, btnCloseTask, btnReopenTask)),
     h('div', { class: 'action-row nc-mt' }, btnCopyFound, btnCopyMissing),
-    exportInfo, remindBox
+    exportInfo, ...writable(remindBox)
   );
 
   const noTaskPanel = h('div', { class: 'panel' }, h('div', { class: 'empty', text: '还没有核对任务，点上面「＋ 新建核对任务」开始。' }));
 
-  mount(el, hero, tasksPanel, inputPanel, resultPanel, noTaskPanel);
+  mount(el, hero, tasksPanel, ...writable(inputPanel), resultPanel, noTaskPanel);
 
   /* ======================= 工具 ======================= */
   function orderedTasks() {
@@ -300,7 +301,7 @@ export async function renderNamecheck(el, { cls } = {}) {
       const key = t.status === 'open' ? (pending ? 'pending' : 'open') : t.status;
       const [label, badgeCls] = STATUS_BADGE[key] || STATUS_BADGE.open;
       const delBtn = h('button', { class: 'nc-task-del', type: 'button', title: '删除任务' }, '🗑');
-      delBtn.addEventListener('click', (e) => {
+      if (!demo) delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         confirmDlg('删除任务', `确定删除「${t.title}」？该任务的名单、核对记录将一并清除（不可恢复，其他任务不受影响）。`, async () => {
           try {
@@ -319,7 +320,7 @@ export async function renderNamecheck(el, { cls } = {}) {
         h('span', { class: badgeCls, text: label }),
         h('span', { class: 'nc-task-title', text: t.title }),
         h('span', { class: 'nc-task-prog' }, h('b', { text: String(t.stats.found) }), `/${t.stats.total} 人` + (pending ? ` · ⚠️${pending}个重名待确认` : '')),
-        delBtn
+        ...writable(delBtn)
       );
       row.addEventListener('click', () => {
         setSel(t.id);
@@ -446,21 +447,23 @@ export async function renderNamecheck(el, { cls } = {}) {
           p.sid ? h('span', { class: 'nc-sid', text: p.sid }) : h('span', { class: 'nc-sid', text: '（无学号）' }),
           on ? ' ✓' : ''
         );
-        c.addEventListener('click', () => {
+        if (!demo) c.addEventListener('click', () => {
           if (t.status !== 'open') { toast('任务已关闭，先「重新开启」再修改'); return; }
           if (!on) toggle(t, p.id);
           else toast(`${p.name}${p.sid ? `(${p.sid})` : ''} 已核对；如需取消到「已核对/还没核对」列表里点他`);
         });
         return c;
       }));
-      const ig = h('span', { class: 'nc-chip is-extra', role: 'button', tabindex: '0', text: '忽略，稍后处理' });
-      ig.addEventListener('click', async () => {
-        try {
-          const res = await api(`/api/namecheck/tasks/${t.id}/dup`, { method: 'POST', body: { name } });
-          applyTask(res.task);
-        } catch (e) { toast(e.message || '操作失败', 'err'); }
-      });
-      chips.appendChild(ig);
+      if (!demo) {
+        const ig = h('span', { class: 'nc-chip is-extra', role: 'button', tabindex: '0', text: '忽略，稍后处理' });
+        ig.addEventListener('click', async () => {
+          try {
+            const res = await api(`/api/namecheck/tasks/${t.id}/dup`, { method: 'POST', body: { name } });
+            applyTask(res.task);
+          } catch (e) { toast(e.message || '操作失败', 'err'); }
+        });
+        chips.appendChild(ig);
+      }
       return h('div', { class: 'nc-dup-item' },
         h('div', { class: 'nc-dup-title', text: `「${name}」在名单里出现 ${persons.length} 次，识别结果无法区分是谁，请按学号点选：` }),
         chips
@@ -471,13 +474,13 @@ export async function renderNamecheck(el, { cls } = {}) {
     gMissing.classList.toggle('hidden', !missing.length);
     gFound.classList.toggle('hidden', !found.length);
     mount(missingChips, missing.map((p) => {
-      const c = h('span', { class: 'nc-chip is-off', role: 'button', tabindex: '0' }, h('span', { text: p.name }), p.sid ? h('span', { class: 'nc-sid', text: p.sid }) : null);
-      c.addEventListener('click', () => toggle(t, p.id));
+      const c = h('span', { class: 'nc-chip is-off', role: demo ? null : 'button', tabindex: demo ? null : '0' }, h('span', { text: p.name }), p.sid ? h('span', { class: 'nc-sid', text: p.sid }) : null);
+      if (!demo) c.addEventListener('click', () => toggle(t, p.id));
       return c;
     }));
     mount(foundChips, found.map((p) => {
-      const c = h('span', { class: 'nc-chip is-on', role: 'button', tabindex: '0' }, h('span', { text: p.name }), p.sid ? h('span', { class: 'nc-sid', text: p.sid }) : null, ' ✓');
-      c.addEventListener('click', () => toggle(t, p.id));
+      const c = h('span', { class: 'nc-chip is-on', role: demo ? null : 'button', tabindex: demo ? null : '0' }, h('span', { text: p.name }), p.sid ? h('span', { class: 'nc-sid', text: p.sid }) : null, ' ✓');
+      if (!demo) c.addEventListener('click', () => toggle(t, p.id));
       return c;
     }));
 
@@ -485,6 +488,7 @@ export async function renderNamecheck(el, { cls } = {}) {
     gExtra.classList.toggle('hidden', !t.extras.length);
     extraCnt.textContent = `${t.extras.length} 个`;
     mount(extraChips, t.extras.map((name) => {
+      if (demo) return h('span', { class: 'nc-chip is-extra' }, h('b', { text: name }));
       const add = h('span', { class: 'nc-exbtn', title: '把此人加入本任务名单', text: '＋加入名单' });
       add.addEventListener('click', (e) => {
         e.stopPropagation();

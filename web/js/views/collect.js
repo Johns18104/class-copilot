@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, fmtSize, copyText, openModal } from '../ui.js';
+import { h, mount, toast, fmtTime, fmtSize, copyText, openModal, isDemo, writable } from '../ui.js';
 import { openJobCreated, showManualCopy } from '../notify-ui.js';
 
 const TYPE_LABELS = { doc: '文档', sheet: '表格', slide: '演示', image: '图片', archive: '压缩包' };
@@ -28,6 +28,7 @@ async function copyStudentLink(cls) {
 
 /* ---------------- 任务列表 ---------------- */
 async function renderList(el, cls) {
+  const demo = isDemo();
   const listWrap = h('div', { class: 'task-list' });
   const formHost = h('div', { class: 'hidden' });
   const openBtn = h('button', { class: 'btn btn-primary', type: 'button' }, '新建任务');
@@ -124,14 +125,16 @@ async function renderList(el, cls) {
           h('h2', { text: '文档在线收集' }),
           h('p', { class: 'desc', text: '同学免登录选名字上传文件；你在这里看谁交了、谁没交，可单独下载或打包导出 ZIP。' })
         ),
-        openBtn
+        ...writable(openBtn)
       ),
-      h('div', { class: 'link-box' },
-        h('div', { class: 'link-label', text: '同学入口链接（发到班级群，同学打开后选自己的名字）' }),
-        h('div', { class: 'link-row' }, linkInput, copyBtn)
-      )
+      demo
+        ? h('div', { class: 'hint', text: '演示模式只读：可以查看任务、下载文件、打包导出 ZIP；新建 / 关闭 / 删除与提醒发送已隐藏。' })
+        : h('div', { class: 'link-box' },
+            h('div', { class: 'link-label', text: '同学入口链接（发到班级群，同学打开后选自己的名字）' }),
+            h('div', { class: 'link-row' }, linkInput, copyBtn)
+          )
     ),
-    formHost,
+    ...writable(formHost),
     listWrap
   );
 
@@ -217,18 +220,18 @@ function paintDetail(el, cls, data) {
   }, unsubmitted.length ? `一键提醒未交（${unsubmitted.length}）` : '都交了，无需提醒');
 
   const actions = h('div', { class: 'action-row' },
-    remindBtn,
-    open
+    ...writable(remindBtn),
+    ...writable(open
       ? h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => patch({ status: 'closed' }, '任务已关闭，同学不能再上传') }, '关闭任务')
-      : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => patch({ status: 'open' }, '任务已重新开启') }, '重新开启'),
-    h('button', {
+      : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => patch({ status: 'open' }, '任务已重新开启') }, '重新开启')),
+    ...writable(h('button', {
       class: 'btn btn-ghost btn-sm', type: 'button',
       onClick: () => patch({ pinned: !task.pinned }, task.pinned ? '已取消置顶' : '已置顶'),
-    }, task.pinned ? '取消置顶' : '置顶'),
+    }, task.pinned ? '取消置顶' : '置顶')),
     fileCount > 0
       ? h('a', { class: 'btn btn-ghost btn-sm', href: `/api/collect/tasks/${task.id}/zip` }, '导出全部 ZIP')
       : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', disabled: true }, '导出全部 ZIP'),
-    h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button', onClick: removeTask }, '删除任务')
+    ...writable(h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button', onClick: removeTask }, '删除任务'))
   );
 
   const head = h('div', { class: 'panel' },
@@ -280,7 +283,7 @@ function paintDetail(el, cls, data) {
       h('div', { class: 'file-list' }, s.files.map((f) => h('div', { class: 'file-row' },
         h('a', { class: 'file-name', href: `/api/collect/files/${f.id}/download` }, f.originalName),
         h('span', { class: 'muted', text: fmtSize(f.size) }),
-        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => removeFile(f) }, '删除')
+        ...writable(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => removeFile(f) }, '删除'))
       )))
     ),
     h('td', { class: 'muted nowrap', text: fmtTime(s.files[0] && s.files[0].createdAt) })
@@ -333,7 +336,7 @@ function jobRow(job, onChanged) {
   }
 
   let actions = null;
-  if (job.status === 'queued') {
+  if (job.status === 'queued' && !isDemo()) {
     actions = h('div', { class: 'job-actions' },
       job.deepLink ? h('a', { class: 'btn btn-ghost btn-sm', href: job.deepLink }, '重新打开 WorkBuddy') : null,
       job.prompt ? h('button', {
@@ -390,7 +393,7 @@ function startJobsPanel(panel, taskId) {
       h('h2', { text: '通知记录' }),
       jobs.length
         ? h('div', { class: 'job-list' }, jobs.map((j) => jobRow(j, refresh)))
-        : h('div', { class: 'empty', text: '还没有发过提醒。点上方「一键提醒未交」，在确认弹窗里选微信群或邮箱并确认，由本机 WorkBuddy 发送后，回执会显示在这里。' })
+        : h('div', { class: 'empty', text: isDemo() ? '还没有发过提醒。' : '还没有发过提醒。点上方「一键提醒未交」，在确认弹窗里选微信群或邮箱并确认，由本机 WorkBuddy 发送后，回执会显示在这里。' })
     );
     if (jobs.some((j) => j.status === 'queued') && panel.isConnected) {
       timer = setTimeout(refresh, 4000);

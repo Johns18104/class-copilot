@@ -1017,3 +1017,37 @@ select.fb-input { padding: 10px 12px; width: 100%; }
   .nc-stat { min-width: 96px; }
   .nc-file-name { max-width: 180px; }
 }
+
+/* ---------------- 演示模式横幅（?demo=1 只读浏览） ---------------- */
+.demo-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 14px 28px 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid #f0c36d;
+  background: #fff8e6;
+  color: #7a4a00;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.demo-tag {
+  background: #f59e0b;
+  color: #ffffff;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.demo-banner-text { flex: 1 1 240px; min-width: 0; }
+.demo-exit { color: #7a4a00; font-weight: 650; text-decoration: underline; white-space: nowrap; }
+@media (prefers-color-scheme: dark) {
+  .demo-banner { background: #3a2e12; border-color: #6b5417; color: #f6d58a; }
+  .demo-exit { color: #f6d58a; }
+}
+@media (max-width: 860px) {
+  .demo-banner { margin: 10px 16px 0; }
+}

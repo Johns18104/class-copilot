@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, copyText } from '../ui.js';
+import { h, mount, toast, fmtTime, copyText, isDemo, writable } from '../ui.js';
 import { showManualCopy } from '../notify-ui.js';
 
 /**
@@ -22,6 +22,7 @@ function syncNavBadge(counts) {
 }
 
 export async function renderTreehole(el, { cls } = {}) {
+  const demo = isDemo();
   const state = {
     posts: [], counts: { unread: 0, read: 0, done: 0, total: 0 }, meta: null,
     filter: 'all', q: '',
@@ -54,13 +55,15 @@ export async function renderTreehole(el, { cls } = {}) {
 
   const sharePanel = h('div', { class: 'panel' },
     h('div', { class: 'row row-between th-share-row' },
-      h('div', { class: 'th-share' },
-        h('div', { class: 'field-label', text: '发给同学的匿名投递链接' }),
-        h('div', { class: 'th-link-row' }, linkInput, copyBtn)
-      ),
+      demo
+        ? h('div', { class: 'hint', text: '演示模式只读：匿名投递入口已隐藏（示例班级不对外接收投递）；可以查看班级墙或导出 CSV。' })
+        : h('div', { class: 'th-share' },
+          h('div', { class: 'field-label', text: '发给同学的匿名投递链接' }),
+          h('div', { class: 'th-link-row' }, linkInput, copyBtn)
+        ),
       h('div', { class: 'row th-share-actions' }, wallLink, exportLink, refreshBtn)
     ),
-    emailHint
+    demo ? null : emailHint
   );
 
   const filterBar = h('div', { class: 'seg-tabs th-filters' });
@@ -153,7 +156,7 @@ export async function renderTreehole(el, { cls } = {}) {
   }
 
   function postCard(p) {
-    const statusBtns = ['unread', 'read', 'done'].map((st) => h('button', {
+    const statusBtns = demo ? null : ['unread', 'read', 'done'].map((st) => h('button', {
       class: 'th-st-btn' + (p.status === st ? ' active' : ''),
       type: 'button', 'aria-pressed': p.status === st ? 'true' : 'false', 'data-status': st,
       onClick: () => setStatus(p, st),
@@ -161,7 +164,8 @@ export async function renderTreehole(el, { cls } = {}) {
 
     const noteInput = h('input', {
       class: 'th-note-input', type: 'text', maxlength: '500', autocomplete: 'off',
-      placeholder: '内部备注（仅班长可见），例如：已私下沟通',
+      disabled: demo,
+      placeholder: demo ? '（无内部备注）' : '内部备注（仅班长可见），例如：已私下沟通',
     });
     noteInput.value = p.note || '';
     const noteBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, '保存备注');
@@ -180,11 +184,11 @@ export async function renderTreehole(el, { cls } = {}) {
         h('span', { class: 'th-time', text: fmtTime(p.createdAt) }),
         h('span', { class: 'th-share-tag' + (p.share ? ' is-wall' : ''), text: statusNote(p) }),
         h('span', { class: 'th-spacer' }),
-        h('span', { class: 'th-st-btns' }, statusBtns),
-        delBtn
+        ...writable(h('span', { class: 'th-st-btns' }, statusBtns)),
+        ...writable(delBtn)
       ),
       h('div', { class: 'th-content', text: p.content }),
-      h('div', { class: 'th-note-row' }, noteInput, noteBtn)
+      h('div', { class: 'th-note-row' }, noteInput, ...writable(noteBtn))
     );
   }
 

@@ -2,17 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-/**
- * 打开（并按需初始化）SQLite 数据库。
- * 零第三方依赖：使用 Node 22+ 内置的 node:sqlite。
- */
-export function openDb(dataDir) {
-  fs.mkdirSync(dataDir, { recursive: true });
-  const file = path.join(dataDir, 'class-copilot.db');
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA busy_timeout = 3000;');
+/** 建表 + 老库增量升级（磁盘库与演示用的内存库共用） */
+function applySchema(db) {
   const schema = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
   db.exec(schema);
 
@@ -25,5 +16,30 @@ export function openDb(dataDir) {
   const jobCols = db.prepare('PRAGMA table_info(notify_jobs)').all().map((c) => c.name);
   if (!jobCols.includes('kind')) db.exec("ALTER TABLE notify_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'remind'");
   if (!jobCols.includes('subject')) db.exec("ALTER TABLE notify_jobs ADD COLUMN subject TEXT NOT NULL DEFAULT ''");
+}
+
+/**
+ * 打开（并按需初始化）SQLite 数据库。
+ * 零第三方依赖：使用 Node 22+ 内置的 node:sqlite。
+ */
+export function openDb(dataDir) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const file = path.join(dataDir, 'class-copilot.db');
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 3000;');
+  applySchema(db);
+  return db;
+}
+
+/**
+ * 演示模式（?demo=1）专用的进程内内存数据库：
+ * 不落盘、不读也不写真实数据库（DATA_DIR/class-copilot.db），进程退出即消失。
+ */
+export function openMemoryDb() {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON;');
+  applySchema(db);
   return db;
 }

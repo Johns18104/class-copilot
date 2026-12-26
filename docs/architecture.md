@@ -20,7 +20,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | `server/index.js` | HTTP 服务：静态文件、安全响应头、`/api/*` 分发 |
 | `server/api.js` | 路由处理：初始化、登录/登出、改密、总览、名单、日志；同源校验与统一错误格式 |
 | `server/store.js` | 数据访问层（Repository）。路由层不直接写 SQL，换数据库只替换这一层 |
-| `server/db.js` + `schema.sql` | 打开 SQLite、执行建表语句、按 `PRAGMA user_version` 预留升级位置 |
+| `server/db.js` + `schema.sql` | `openDb(dataDir)` 打开磁盘 SQLite；`openMemoryDb()` 建 `:memory:` 库并套用同一份 `applySchema`（演示模式用）；按 `PRAGMA user_version` 预留升级位置 |
 | `server/security.js` | scrypt 密码哈希（自描述格式）、会话 token 生成、SHA-256 |
 | `server/ratelimit.js` | 内存滑动窗口限流（账号维度 + IP 维度） |
 | `server/roster.js` | 把粘贴的名单文本解析成结构化行（支持空格 / 逗号 / 制表符，自动识别表头） |
@@ -34,6 +34,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | `server/namecheck.js` | 名单核查领域逻辑：文本抽名（顿号/逗号/空白分隔，姓名后吸附学号）、姓名模糊匹配、重名/名单外判定、增量比对 `applyPresent`、点选切换、名单替换保留规则、自动关闭/重开/清除、结果与催办文案、WorkBuddy 识图提示词、导出表格匹配 `buildExportAOA` |
 | `server/namecheck-routes.js` | 名单核查路由：任务 CRUD、点选、比对、名单替换/恢复/移出、名单外与重名处理、关闭/重开/清除、催办文案、识图 API 配置与 OCR 代理、Excel/CSV 解析、老师表格导出 |
 | `server/xlsx.js` | 零依赖表格读写：ZIP（central directory + inflateRawSync/deflateRawSync）与 OOXML `sharedStrings / inlineStr / 数字 / 布尔` 解析，第一张工作表；CSV/TSV 解析；XLSX 生成（inlineStr、按内容估列宽、可选整行填充色） |
+| `server/demo.js` | 只读演示模式：`createDemoWorld({config, version})` 用 `openMemoryDb()` + 内存文件存储搭建虚构示范班（12 人名单、3 个收集任务 9 个内存生成的极简 PDF / txt、3 个纸质材料任务、1 个信息确认、3 条发送记录、6 条树洞、2 个核对任务、14 条审计），并返回 `createApi({..., demo:true})` 包装后的只读 API |
 | `server/storage.js` | 上传文件存储适配器：`createStorage(config)` 返回统一接口 `put / get / del / ping`；本地磁盘实现（目录 0600、路径越界校验）+ S3 兼容对象存储实现（零依赖 AWS SigV4 签名、虚拟主机 / 路径风格、超时、404 回落本地旧文件） |
 | `server/config.js` | 读取环境变量，给出默认值；对象存储配置校验（缺项拒绝启动） |
 
@@ -288,3 +289,36 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 - **邮件提醒**：每封新留言都提醒（不做去重），收件人为「设置 → 通知邮箱」（须为合法邮箱，否则 `notified=false` 只入库）；有启用的 SMTP 发件账号 → 直连（`mail_sends.kind='treehole'`，批次内 1 人「班长通知邮箱」，发送时由留痕纯文本还原旧版灰底留言框 HTML）；否则写 WorkBuddy AI 邮箱 outbox（`notify_jobs.kind='mail_treehole'`，同样 1 个 target）。提醒失败不影响投递结果。主题沿用旧版 `🌳 树洞新留言（YYYY/MM/DD HH:mm:ss）`（Asia/Shanghai），正文含留言内容、是否上墙与昵称。
 - **审计**：`treehole.post`（操作人记「匿名同学」，详情只写编号与上墙 / 仅班长可见，不含 IP）、`treehole.notify`（操作人「系统」，写通知邮箱与通道）、`treehole.update`、`treehole.delete`。
 - **前端**：`#/t/<publicId>` 投递页与 `#/t/<publicId>/wall` 班级墙在登录检查之前路由（免登录）；管理端 `#/treehole`，未读角标与总览「未读匿名树洞」统计卡；分享链接、班级墙、导出 CSV 位于管理端顶部。
+
+
+## 只读演示模式（M4.6）
+
+访问 `/?demo=1` 即可在**不初始化、不登录、不碰真实数据**的前提下浏览一整套虚构示范班；适合演示、录屏、给老师 / 同学看效果。
+
+### 服务端组装（`server/index.js` + `server/demo.js`）
+
+- 进程启动时调用一次 `createDemoWorld({ config, version })`，得到 `{ api, store, storage }`：
+  - 数据库：`openMemoryDb()`（`new DatabaseSync(':memory:')` + `foreign_keys=ON` + `applySchema`），与磁盘上的 `DATA_DIR/class-copilot.db` 完全无关；
+  - 文件存储：内存 `Map`，键规则与本地磁盘一致 `<classId>/<storedName>.<ext>`；示例 PDF 由 `samplePdf()` 在内存里生成（合法 `%PDF-1.4` 结构，英文占位内容），另含 1 个 `txt`；
+  - 虚构数据：班级「软件工程 2 班（演示班）」（星河理工大学 · 计算机学院 · 2025 级），管理员 `demo`（演示管理员），12 人名单（无重名，邮箱 `*@example.com`、手机 `13800000001~12`），覆盖文档收集 / 纸质材料 / 邮件通知 / 匿名树洞 / 名单核查 / 操作日志各模块。所有时间戳都相对启动时刻往前偏移。
+- 初始化失败只打印「演示模式初始化失败（不影响正常使用，只是 /?demo=1 不可用）」，不阻止正常服务启动。
+- 进入 / 退出：
+  - `GET /?demo=1`（或 `/index.html?demo=1`）→ 响应额外带 `Set-Cookie: cc_demo=1; Path=/; HttpOnly; SameSite=Lax`（HTTPS 时加 `Secure`）；
+  - `GET /?demo=0` → `cc_demo=` + `Max-Age=0` 清除；
+  - 请求判定 `wantsDemo(req, url)`：`?demo=1` → true，`?demo=0` → false，否则看 `cc_demo=1` cookie。
+- 请求分发：`/api/health` 永远交给真实 API（反映真实服务与真实存储模式）；其余 `/api/*` 在 `wantsDemo` 为真时交给 `demoWorld.api`；静态文件与页面外壳不区分，前端靠接口返回的 `demo` 标记切换只读 UI。
+
+### 只读保证（`server/api.js`，`createApi({ ..., demo: true })`）
+
+- `loadSession` 在 demo 模式下忽略真实 session cookie，固定以演示管理员 `demo` 的身份设置 `ctx.user`（真实管理员带着登录态访问演示模式，看到的仍是只读演示数据）。
+- `handle()` 在路由匹配前拦截：`demo && method !== GET/HEAD` → 直接 `403「演示模式只读：这里只能浏览示例数据，不能修改或发送」`，不解析请求体、不写库、不外发邮件 / 通知。
+- `/api/setup/status` 与 `/api/auth/me` 在 demo 模式下多返回一个 `demo: true`；`publicUser` 同样带 `demo: true`。
+- 允许的 GET 接口与真实模式一致：总览、名单、日志、班级设置、收集任务 / 文件下载 / ZIP、纸质材料看板、邮件汇总与发送记录 / 明细 / CSV / 发件账号列表（授权码仍不回显）、树洞列表 / CSV、名单核查任务与结果、同学端 / 班委端 / 树洞公开页接口等。
+- 演示数据只在进程内存里，重启即重置；演示模式不向真实 `DATA_DIR` 写入任何数据库行或上传文件。
+
+### 前端只读适配（`web/js/ui.js` 等）
+
+- `ui.js` 新增 `setDemoMode(on)`（给 `<html>` 加 `demo-mode` class）、`isDemo()`、`writable(...nodes)`（演示模式返回 `[]`，否则原样返回节点数组，便于用 `...writable(node)` 隐藏写操作）。
+- `main.js` 在拿到 `/api/setup/status` 后调用 `setDemoMode(!!status.demo)`；演示模式下 `#/login` 直接跳转总览，退出登录改为访问 `/?demo=0`；`/#` 壳层显示「演示模式」横幅、侧栏「演示账号 · 只读浏览」与「退出演示」。
+- 各视图用 `isDemo()` / `writable()` 隐藏写操作并显示只读说明：文档收集（隐藏新建 / 同学入口 / 编辑 / 删除 / 提醒 / 任务操作，保留下载与 ZIP）、纸质材料（隐藏建房 / 状态编辑 / 名单保存 / 任务操作，一键提醒改为只读提示，名单勾选框禁用）、邮件通知（只保留「汇总与记录」「发信设置」两个页签，隐藏发通知 / 信息确认表单及提醒 / 删除 / 补发 / 取消按钮与账号编辑，保留明细与 CSV）、匿名树洞（隐藏投递链接分享 / 状态按钮 / 删除 / 保存备注，备注只读，保留班级墙 / 导出 CSV / 刷新）、名单核查（隐藏新建 / 录入 / 删除 / 关闭重开 / 导出老师表格 / 催办 / 加入名单 / 忽略，chips 不绑定点击，保留复制结果与名单）、班级名单（隐藏导入面板）、设置（输入框禁用，隐藏保存 / 测试邮件 / 修改密码面板）、总览（隐藏「只读演示模式」入口面板，真实模式则显示该入口链接到 `/?demo=1`）。
+- 样式：`web/styles.css` 末尾追加 `.demo-banner` 等横幅样式，亮 / 暗色各一套。

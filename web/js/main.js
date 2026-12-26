@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { h, mount, toast } from './ui.js';
+import { h, mount, toast, setDemoMode } from './ui.js';
 import { viewSetup } from './views/setup.js';
 import { viewLogin } from './views/login.js';
 import { viewShell, normalizeTab } from './views/shell.js';
@@ -64,6 +64,7 @@ async function route() {
     errorScreen(e.message);
     return;
   }
+  setDemoMode(!!state.status.demo);
   if (!state.status.initialised) {
     showSetup();
     return;
@@ -102,7 +103,7 @@ async function route() {
     return;
   }
   if (raw === 'login') {
-    if (state.me) {
+    if (state.status.demo || state.me) {
       location.replace('#/overview');
       return;
     }
@@ -131,6 +132,11 @@ async function route() {
     tab: normalizeTab(raw),
     sub: route.sub,
     onLogout: async () => {
+      if (state.status && state.status.demo) {
+        // 演示模式：清掉演示 cookie 后回到正常入口
+        location.href = '/?demo=0';
+        return;
+      }
       try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* 忽略 */ }
       state.me = null;
       state.classInfo = null;

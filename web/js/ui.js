@@ -113,3 +113,25 @@ export function openModal(build) {
   document.body.appendChild(mask);
   return { body, close };
 }
+
+/* ---------------- 演示模式（?demo=1 只读浏览） ---------------- */
+
+let demoMode = false;
+
+/** main.js 根据 /api/setup/status 返回的 demo 标记设置；同时给 <html> 挂 class 供样式使用 */
+export function setDemoMode(on) {
+  demoMode = !!on;
+  document.documentElement.classList.toggle('demo-mode', demoMode);
+}
+
+export function isDemo() {
+  return demoMode;
+}
+
+/**
+ * 演示模式只读：demo 时返回 null（不渲染写操作控件），正常模式原样返回。
+ * 用法：h('div', {}, writable(h('button', ...), h('button', ...)))
+ */
+export function writable(...nodes) {
+  return demoMode ? [] : nodes;
+}

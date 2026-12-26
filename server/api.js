@@ -74,8 +74,11 @@ function safeFileInput(raw) {
   return String(raw ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
-export function createApi({ store, config, limiters, storage, version }) {
+export function createApi({ store, config, limiters, storage, version, demo = false }) {
   const files = storage || createStorage(config);
+  // 演示模式（?demo=1）：独立内存库 + 虚构示例数据；自动以演示管理员身份浏览，所有写请求一律拒绝
+  const demoUserRow = demo ? store.findUserByUsername('demo') : null;
+  if (demo && !demoUserRow) throw new Error('演示数据缺少演示管理员账号');
   // 用于「账号不存在」时也走一次 scrypt，避免靠响应时间猜账号是否存在
   const DUMMY_HASH = hashPassword('dummy-password-for-timing');
 
@@ -86,6 +89,7 @@ export function createApi({ store, config, limiters, storage, version }) {
       displayName: u.displayName ?? u.display_name,
       role: u.role,
       classId: u.classId ?? u.class_id,
+      ...(demo ? { demo: true } : {}),
     };
   }
 
@@ -269,6 +273,17 @@ export function createApi({ store, config, limiters, storage, version }) {
   }
 
   function loadSession(ctx) {
+    if (demo) {
+      // 演示模式不需要也不读取真实会话：固定以演示管理员身份只读浏览
+      ctx.user = {
+        id: demoUserRow.id,
+        classId: demoUserRow.class_id,
+        username: demoUserRow.username,
+        displayName: demoUserRow.display_name,
+        role: demoUserRow.role,
+      };
+      return;
+    }
     const token = parseCookies(ctx.req)[COOKIE_NAME];
     if (!token) return;
     const row = store.findSession(sha256Hex(token));
@@ -304,7 +319,7 @@ export function createApi({ store, config, limiters, storage, version }) {
       return { ok: true, version, storage: files.mode };
     },
 
-    'GET /api/setup/status': async () => ({ ok: true, initialised: store.classCount() > 0 }),
+    'GET /api/setup/status': async () => ({ ok: true, initialised: store.classCount() > 0, ...(demo ? { demo: true } : {}) }),
 
     /* 初始化向导：只在系统里还没有任何班级时可调用一次 */
     'POST /api/setup': async (ctx) => {
@@ -399,7 +414,7 @@ export function createApi({ store, config, limiters, storage, version }) {
 
     'GET /api/auth/me': async (ctx) => {
       const u = requireUser(ctx);
-      return { ok: true, user: publicUser(u), class: publicClass(store.getClass(u.classId)) };
+      return { ok: true, user: publicUser(u), class: publicClass(store.getClass(u.classId)), ...(demo ? { demo: true } : {}) };
     },
 
     /* 改密码后：该账号所有设备的会话全部失效，当前设备换发新会话 */
@@ -1255,6 +1270,10 @@ export function createApi({ store, config, limiters, storage, version }) {
       ip: clientIp(req), secure: isSecure(req),
     };
     try {
+      // 演示模式只读：除了 GET / HEAD 一律拒绝（不解析请求体、不碰数据库、不触发任何外发）
+      if (demo && req.method !== 'GET' && req.method !== 'HEAD') {
+        fail(403, '演示模式只读：这里只能浏览示例数据，不能修改或发送');
+      }
       const matched = matchRoute(req.method, pathname);
       if (!matched) fail(404, '接口不存在');
       ctx.params = matched.params;
