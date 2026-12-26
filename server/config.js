@@ -64,5 +64,5 @@ export const config = {
   /** 本机 WorkBuddy 执行通知任务时使用的服务地址；留空则用管理员访问页面时的地址 */
   appUrl: String(process.env.APP_URL || '').replace(/\/+$/, ''),
   storage: readStorageConfig(),
-  version: '0.10.0',
+  version: '0.10.1',
 };

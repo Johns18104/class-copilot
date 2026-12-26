@@ -502,9 +502,16 @@ export function renderMaterial(el, { cls }) {
     }
     const current = new Set(panel.rosterIds);
     const isAll = panel.rosterIds.length === panel.roster.length && panel.roster.every((r) => current.has(r.id));
+    const stByRoster = new Map((panel.detail.students || []).map((s) => [s.rosterId, s]));
     const checks = panel.roster.map((r) => {
       const box = h('input', { type: 'checkbox', checked: current.has(r.id), disabled: demo });
-      const node = h('label', { class: 'check' }, box, `${r.name}${r.studentNo ? `（${r.studentNo}）` : ''}`);
+      const st = stByRoster.get(r.id);
+      const upd = st && st.updatedAt ? `上次更新 ${fmtTime(st.updatedAt)}${st.operator ? `（${st.operator}）` : ''}` : '';
+      const node = h('label', { class: 'check mat-roster-item', title: upd || '' },
+        box,
+        `${r.name}${r.studentNo ? `（${r.studentNo}）` : ''}`,
+        upd ? h('span', { class: 'mat-roster-upd', text: upd }) : null
+      );
       return { r, box, node };
     });
 
