@@ -439,7 +439,9 @@ try {
   ok(cc?.env?.CC_URL === base && cc?.env?.CC_KEY_FILE === installKey, 'mcp.json env 写入 CC_URL 与 CC_KEY_FILE');
   ok(fs.existsSync(mcpFile + '.bak'), 'mcp.json 覆盖前有 .bak 备份');
   ok(fs.existsSync(path.join(skillsDir, 'class-copilot-agent', 'SKILL.md')), '技能 SKILL.md 已复制');
-  ok(fs.existsSync(installKey) && (fs.statSync(installKey).mode & 0o777) === 0o600, '安装脚本生成 0600 密钥文件');
+  const installMode = fs.existsSync(installKey) ? (fs.statSync(installKey).mode & 0o777).toString(8) : '';
+  // Windows 的 chmod 只影响只读位，0600 在 NTFS 上读回来恒为 666；与上面 keyFile 的断言口径一致
+  ok(fs.existsSync(installKey) && (installMode === '600' || process.platform === 'win32'), '安装脚本生成 0600 密钥文件', '实际 ' + installMode);
   ok(!ins.stdout.includes(fs.readFileSync(installKey, 'utf8').trim()), '安装脚本不打印密钥内容');
 
   // 坏 JSON：不覆盖、退出码 1
