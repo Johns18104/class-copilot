@@ -1247,6 +1247,56 @@ export function createStore(db) {
     auditCount(classId) {
       return Number(db.prepare('SELECT COUNT(*) AS c FROM audit_log WHERE class_id = ?').get(classId).c);
     },
+
+    /* ---------------- 云端发布同意与回拉（0.13.0） ---------------- */
+    addCloudConsent(classId, { scopeVersion, checks = {}, byId = null, byName = '' }) {
+      const t = now();
+      const r = db.prepare(
+        'INSERT INTO cloud_consents (class_id, scope_version, checks, accepted_by, accepted_by_name, accepted_at) VALUES (?,?,?,?,?,?)'
+      ).run(classId, scopeVersion, JSON.stringify(checks), byId, String(byName || '').slice(0, 60), t);
+      return store.getCloudConsent(Number(r.lastInsertRowid));
+    },
+    getCloudConsent(id) {
+      const row = db.prepare(
+        'SELECT id, class_id AS classId, scope_version AS scopeVersion, checks, accepted_by AS acceptedBy, accepted_by_name AS acceptedByName, accepted_at AS acceptedAt, revoked_at AS revokedAt FROM cloud_consents WHERE id = ?'
+      ).get(id);
+      if (!row) return null;
+      let checks = {};
+      try { checks = JSON.parse(row.checks || '{}'); } catch { /* ignore */ }
+      return { ...row, checks };
+    },
+    getActiveCloudConsent(classId, scopeVersion) {
+      const row = db.prepare(
+        `SELECT id FROM cloud_consents WHERE class_id = ? AND scope_version = ? AND revoked_at IS NULL ORDER BY id DESC LIMIT 1`
+      ).get(classId, scopeVersion);
+      return row ? store.getCloudConsent(row.id) : null;
+    },
+    revokeCloudConsents(classId) {
+      const r = db.prepare('UPDATE cloud_consents SET revoked_at = ? WHERE class_id = ? AND revoked_at IS NULL').run(now(), classId);
+      return Number(r.changes);
+    },
+    getMaterialMark(taskId, rosterId) {
+      return db.prepare('SELECT task_id AS taskId, roster_id AS rosterId, status_id AS statusId, operator, updated_at AS updatedAt FROM material_marks WHERE task_id = ? AND roster_id = ?').get(taskId, rosterId) || null;
+    },
+    /** 回拉云端白名单写入（纸质材料点选）：按 updatedAt 合并，本机更新 / 相等的保留本机并作为冲突列出 */
+    applyCloudMaterialMark({ classId, taskId, rosterId, statusKey, statusId, operator = '', updatedAt }) {
+      const task = db.prepare('SELECT id FROM material_tasks WHERE id = ? AND class_id = ?').get(taskId, classId);
+      if (!task) return { result: 'missing-task' };
+      const inTask = db.prepare('SELECT 1 AS x FROM material_task_roster WHERE task_id = ? AND roster_id = ?').get(taskId, rosterId);
+      if (!inTask) return { result: 'missing-roster' };
+      let st = statusKey ? db.prepare('SELECT id FROM material_statuses WHERE task_id = ? AND status_key = ?').get(taskId, statusKey) : null;
+      if (!st && statusId) st = db.prepare('SELECT id FROM material_statuses WHERE task_id = ? AND id = ?').get(taskId, statusId);
+      if (!st) return { result: 'missing-status' };
+      const cur = store.getMaterialMark(taskId, rosterId);
+      const ts = String(updatedAt || '');
+      if (cur && cur.statusId === st.id && cur.updatedAt === ts) return { result: 'same' };
+      if (cur && String(cur.updatedAt) >= ts) return { result: 'local-newer', localStatusId: cur.statusId, localUpdatedAt: cur.updatedAt };
+      db.prepare(
+        `INSERT INTO material_marks (task_id, roster_id, status_id, operator, updated_at) VALUES (?,?,?,?,?)
+         ON CONFLICT(task_id, roster_id) DO UPDATE SET status_id = excluded.status_id, operator = excluded.operator, updated_at = excluded.updated_at`
+      ).run(taskId, rosterId, st.id, String(operator || '').slice(0, 40), ts || now());
+      return { result: 'applied', statusId: st.id };
+    },
   };
 
   return store;

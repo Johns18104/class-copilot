@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, openModal, isDemo, writable, ownerOnly, isOwnerStaff } from '../ui.js';
+import { h, mount, toast, fmtTime, openModal, isDemo, writable, ownerOnly, isOwnerStaff, copyText } from '../ui.js';
 import { openJobCreated } from '../notify-ui.js';
 import { renderCollect } from './collect.js';
 import { renderMaterial } from './material.js';
@@ -27,6 +27,9 @@ const TABS = [
 const ACTION_LABELS = {
   'setup.initialise': '初始化系统',
   'auth.login': '登录',
+  'cloud.consent': '同意上云',
+  'cloud.revoke': '撤回上云同意',
+  'cloud.pull': '回拉云端写入',
   'password.change': '修改密码',
   'roster.import': '导入名单',
   'roster.import.undo': '撤销名单导入',
@@ -402,6 +405,122 @@ async function renderAudit(el) {
 }
 
 /* ---------------- 设置 ---------------- */
+
+/** 设置 → 云端发布：上云告知与同意（4 项勾选留痕）+ 回拉云端写入（0.13.0，仅超管） */
+function cloudPanel() {
+  const box = h('div', { class: 'panel' });
+  mount(box, h('h2', { text: '云端发布（云端轻量版）' }), h('div', { class: 'empty', text: '加载中…' }));
+  (async () => {
+    let st;
+    try { st = await api('/api/cloud/status'); } catch (e) {
+      mount(box, h('h2', { text: '云端发布（云端轻量版）' }), h('div', { class: 'err', text: e.message || '加载失败' }));
+      return;
+    }
+    const paint = () => {
+      const checks = st.checks || [];
+      const checked = {};
+      const err = h('div', { class: 'err hidden' });
+      const btnOk = h('button', { class: 'btn btn-primary', type: 'button', disabled: true }, '我已知悉并同意');
+      const syncCheck = () => { btnOk.disabled = !checks.every((c) => checked[c.key]); };
+      const checkNodes = checks.map((c) => {
+        const cb = h('input', { type: 'checkbox' });
+        cb.addEventListener('change', () => { checked[c.key] = cb.checked; syncCheck(); });
+        return h('label', { class: 'cloud-check' }, cb, h('span', {}, h('strong', { text: c.title + '：' }), c.text));
+      });
+      btnOk.addEventListener('click', async () => {
+        err.classList.add('hidden');
+        btnOk.disabled = true;
+        try {
+          await api('/api/cloud/consent', { method: 'POST', body: { scopeVersion: st.scopeVersion, checks: { ...checked } } });
+          toast('已记录上云同意');
+          await refresh();
+        } catch (e) { err.textContent = e.message || '保存失败'; err.classList.remove('hidden'); btnOk.disabled = false; }
+      });
+      const noticeModal = () => {
+        openModal((body, close) => {
+          mount(body,
+            h('h2', { text: st.notice.title }),
+            h('p', { class: 'desc', text: `范围版本 ${st.notice.scopeVersion} · 请打印或截图留存` }),
+            h('h3', { text: '会上云（仅 L1 / L2）' }),
+            h('ul', {}, (st.scope || []).map((x) => h('li', { text: x }))),
+            h('h3', { text: '绝不上云（L0）' }),
+            h('ul', {}, (st.never || []).map((x) => h('li', { text: x }))),
+            h('h3', { text: '同意事项' }),
+            h('ol', {}, checks.map((c) => h('li', {}, h('strong', { text: c.title + '：' }), c.text))),
+            h('div', { class: 'action-row' },
+              h('button', { class: 'btn btn-primary', type: 'button', onClick: async () => {
+                const ok = await copyText([`${st.notice.title}（范围版本 ${st.notice.scopeVersion}）`, '', '【会上云 L1/L2】', ...(st.scope || []).map((x) => '· ' + x), '', '【绝不上云 L0】', ...(st.never || []).map((x) => '· ' + x), '', '【告知与承诺】', ...checks.map((c) => `· ${c.title}：${c.text}`)].join('\n'));
+                toast(ok ? '告知书全文已复制，可粘贴打印' : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
+              } }, '复制告知书全文'),
+              h('button', { class: 'btn', type: 'button', onClick: () => close() }, '关闭')));
+        });
+      };
+      const copyClassNotice = async () => {
+        const ok = await copyText(st.classNotice || '');
+        toast(ok ? '班级告知文本已复制，可发到班级群' : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
+      };
+      const children = [
+        h('h2', { text: '云端发布（云端轻量版）' }),
+        h('p', { class: 'desc', text: '想让班委/同学随时用手机打开（纸质材料点选、看进度、看树洞墙），可把只含 L1/L2 轻量数据的云端版发布到 WorkBuddy「发布为应用」。本机仍是唯一主库：邮箱、手机号、原始文件、信息确认、树洞原文/备注、邮件明细、审计日志永不打包上云。' }),
+      ];
+      if (st.consented) {
+        children.push(
+          h('div', { class: 'ok-note', text: `已同意上云：${st.consent.acceptedByName || ''} · ${fmtTime(st.consent.acceptedAt)}（范围版本 ${st.scopeVersion}）` }),
+          h('div', { class: 'action-row', style: 'margin-top:10px' },
+            h('button', { class: 'btn', type: 'button', onClick: noticeModal }, '查看 / 打印上云告知书'),
+            h('button', { class: 'btn', type: 'button', onClick: copyClassNotice }, '复制班级同学告知文本'),
+            h('button', { class: 'btn btn-danger-ghost', type: 'button', onClick: async () => {
+              if (!confirm('撤回上云同意？撤回后重新生成发布包会被拒绝；云端已发布的数据请到 WorkBuddy「发布为应用」里取消发布。')) return;
+              try { await api('/api/cloud/revoke', { method: 'POST', body: {} }); toast('已撤回上云同意'); await refresh(); } catch (e) { toast(e.message || '撤回失败', 'err'); }
+            } }, '撤回同意'))
+        );
+      } else {
+        children.push(
+          h('p', { class: 'desc', text: '首次发布前必须逐项阅读并勾选以下 4 项，才能生成云端发布包（未同意时打包脚本会直接拒绝）。' }),
+          h('div', { class: 'cloud-checks' }, checkNodes),
+          err,
+          h('div', { class: 'action-row' },
+            btnOk,
+            h('button', { class: 'btn', type: 'button', onClick: noticeModal }, '查看上云告知书'),
+            h('button', { class: 'btn', type: 'button', onClick: copyClassNotice }, '复制班级同学告知文本')));
+      }
+      const pullInput = h('input', { type: 'text', placeholder: '云端地址，例如 https://xxxx.workbuddy.cn', value: (st.syncInfo && st.syncInfo.defaultUrl) || '', maxlength: '300' });
+      const pullOut = h('div', { class: 'hint' });
+      const last = st.syncInfo && st.syncInfo.lastPull;
+      if (last) pullOut.textContent = `上次回拉：${fmtTime(last.at)} · 共 ${last.summary.total} 条（应用 ${last.summary.applied}，相同 ${last.summary.same}，本机较新 ${last.summary.localNewer}，缺失 ${last.summary.missing}）`;
+      const pullBtn = h('button', { class: 'btn', type: 'button' }, '回拉云端写入');
+      pullBtn.addEventListener('click', async () => {
+        if (!pullInput.value.trim()) return toast('请先填写云端地址', 'err');
+        pullBtn.disabled = true;
+        try {
+          const res = await api('/api/cloud/pull', { method: 'POST', body: { url: pullInput.value.trim() } });
+          const s = res.summary;
+          pullOut.textContent = `回拉完成：共 ${s.total} 条（应用 ${s.applied}，相同 ${s.same}，本机较新（冲突保留本机）${s.localNewer}，缺失 ${s.missing}）`;
+          toast('已回拉云端写入');
+        } catch (e) { pullOut.textContent = ''; toast(e.message || '回拉失败', 'err'); } finally { pullBtn.disabled = false; }
+      });
+      children.push(
+        h('h3', { text: '发布与回拉步骤' }),
+        h('ol', { class: 'cloud-steps' },
+          h('li', { text: '在本页点「我已知悉并同意」记录上云同意（范围版本变更后需要重新确认）。' }),
+          h('li', { text: '在本机应用目录运行 node scripts/make-cloud-bundle.mjs，生成只含 L1/L2 的 dist-cloud/ 目录（脚本会自动扫描敏感数据，命中即拒绝）。' }),
+          h('li', { text: '在 WorkBuddy 对话框说「把 dist-cloud 发布为应用」，启动命令用 node server/cloud-entry.js；得到 HTTPS 链接后发到班委群。' }),
+          h('li', { text: '班委在云端点选的纸质材料状态会记入云端待回拉记录；在下面填云端地址点「回拉云端写入」，按时间合并回本机主库（冲突保留本机并列出）。' }),
+          h('li', { text: '撤回：本页撤回同意 + 在 WorkBuddy 取消发布（删除云端应用）。本机主库不受影响。' })),
+        h('div', { class: 'field' }, h('label', { text: `回拉云端写入（${st.syncConfigured ? '同步令牌已生成' : '还没生成同步令牌，先运行打包脚本'}）` }), pullInput),
+        h('div', { class: 'action-row' }, pullBtn),
+        pullOut);
+      mount(box, ...children);
+    };
+    const refresh = async () => {
+      try { st = await api('/api/cloud/status'); paint(); } catch (e) { mount(box, h('h2', { text: '云端发布（云端轻量版）' }), h('div', { class: 'err', text: e.message || '加载失败' })); }
+    };
+    // 保留用户已填的云端地址：first paint 用 st，刷新后把地址写入 defaultUrl 以便显示
+    paint();
+  })();
+  return box;
+}
+
 function renderSettings(el, { me, cls }) {
   const demo = isDemo();
   const cur = h('input', { type: 'password', placeholder: '当前密码', autocomplete: 'current-password' });
@@ -504,6 +623,7 @@ function renderSettings(el, { me, cls }) {
       testMailStatus,
       h('div', { class: 'hint', text: '「发送测试邮件」会用本机 WorkBuddy 的 AI 邮箱（WorkBuddy AI 邮箱 / Agent Mail）发到上面的通知邮箱；点击后会生成一条测试通知任务并弹出确认弹窗，按弹窗提示让本机 WorkBuddy 执行即可。提醒未交同学时，在「一键提醒未交」弹窗里把发送渠道切成「邮箱」就会逐人发到名单里的同学邮箱（BCC 密送，一封邮件）。需要直连 SMTP 发件账号（发通知、信息确认等）请到「邮件通知 → 发信设置」配置；不配置时这些邮件也会走 WorkBuddy AI 邮箱逐人发送。' })
     )] : []),
+    ...(owner && !demo ? [cloudPanel()] : []),
     h('div', { class: 'panel' },
       h('h2', { text: '班级信息' }),
       h('p', { class: 'desc', text: owner

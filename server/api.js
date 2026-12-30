@@ -13,6 +13,7 @@ import { createRosterRoutes } from './roster-routes.js';
 import { createAgentRoutes } from './agent-routes.js';
 import { createDemoApiHandlers } from './demo-api.js';
 import { createClassRoutes } from './class-routes.js';
+import { createCloudRoutes } from './cloud-consent.js';
 import { accessFor, hasPerm, normalizePermissions, PERM_DENIED_MESSAGE, FORCE_PASSWORD_ALLOW, ROLE_OWNER } from './class-members.js';
 import { collectTaskInput, materialTaskInput, createMaterialTaskFromInput, parseAllowTypes, parseDeadline, parseMaxMb, parseMaterialAutoClose } from './task-input.js';
 
@@ -319,6 +320,8 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
   const rosterRoutes = createRosterRoutes({ store, requireUser, lookupDataDir: demo ? '' : config.dataDir });
   // 多班级工作区与账号管理（0.12.0）
   const classRoutes = createClassRoutes({ store, requireUser });
+  // 云端轻量版：上云告知同意与写入回拉（0.13.0）
+  const cloudRoutes = createCloudRoutes({ store, config, requireUser });
   // 智能体接入（本机 /api/mcp + 状态接口 + 草稿确认）；演示实例里不提供 MCP
   const agentRoutes = createAgentRoutes({ store, config, requireUser, version, demo, mailNotice: mailRoutes.sendNotice, appBase });
   // 对外只读演示接口（/api/demo/openapi.json、/api/demo/tool*）：只在演示实例里挂载
@@ -330,6 +333,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
     ...namecheckRoutes,
     ...rosterRoutes,
     ...classRoutes,
+    ...cloudRoutes,
     ...agentRoutes.handlers,
     ...demoApiHandlers,
     'GET /api/health': async () => {

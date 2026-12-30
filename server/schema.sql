@@ -388,3 +388,16 @@ CREATE TABLE IF NOT EXISTS class_members (
 );
 CREATE INDEX IF NOT EXISTS idx_class_members_class ON class_members(class_id);
 CREATE INDEX IF NOT EXISTS idx_class_members_user ON class_members(user_id);
+
+-- 云端发布同意记录（0.13.0）：每次同意一条；撤回填 revoked_at；发布脚本要求存在未撤回且范围版本一致的记录
+CREATE TABLE IF NOT EXISTS cloud_consents (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id         INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  scope_version    TEXT NOT NULL,
+  checks           TEXT NOT NULL DEFAULT '{}',
+  accepted_by      INTEGER,
+  accepted_by_name TEXT NOT NULL DEFAULT '',
+  accepted_at      TEXT NOT NULL,
+  revoked_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cloud_consents_class ON cloud_consents(class_id, id);

@@ -10,6 +10,7 @@
  *  C2. 草稿工具（draft_collect_task / draft_material_task / draft_mail_notice / draft_treehole_note / draft_urge）
  *  D. GET /api/agent/status 不含密钥；install-workbuddy.mjs 合并 mcp.json 并保留其它服务、坏 JSON 不覆盖
  *  D2. 草稿确认生效 + 两级确认（班委提交 → 超管批准 / 驳回 / 忽略）
+ *  I. 云端轻量版：同意校验 → 打包扫描 → 云端登录/点选 → outbox 回拉合并 → 撤回
  *  E. 末尾验证限流 429（300 次/分钟）
  * 全通过退出 0；有失败打印明细并退出 1。
  */
@@ -311,7 +312,7 @@ try {
   allToolTexts.push(t.text);
   ok(!t.isError && t.data.class?.name === '测试1班' && t.data.rosterCount === 5, 'get_class_info 班级名与人数');
   eq(t.data.notifyEmailConfigured, false, 'get_class_info notifyEmailConfigured=false');
-  ok(t.data.class?.school === '测试大学' && t.data.version === '0.12.0', 'get_class_info 学校与版本');
+  ok(t.data.class?.school === '测试大学' && t.data.version === '0.13.0', 'get_class_info 学校与版本');
 
   t = await bridge.callTool('get_overview');
   allToolTexts.push(t.text);
@@ -1171,6 +1172,126 @@ try {
     ok(r.status === 200 && r.json?.class?.id === 1 && r.json?.stats?.rosterCount === baseRosterN, '最终切回 测试1班，原名单仍在', r.status + ' ' + r.text.slice(0, 200));
   }
 
+  /* ===================== I. 云端轻量版（0.13.0）：同意 → 打包 → 云端登录/写入 → 回拉 ===================== */
+  {
+    const cloudTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-cloud-selftest-'));
+    const cDataDir = path.join(cloudTmp, 'data'); fs.mkdirSync(cDataDir);
+    const cCloudData = path.join(cloudTmp, 'cloud-data'); fs.mkdirSync(cCloudData);
+    const cDist = path.join(cloudTmp, 'dist-cloud');
+    const cPort = await freePort();
+    const cBase = `http://127.0.0.1:${cPort}`;
+    const cenv = { ...process.env, DATA_DIR: cDataDir, PORT: String(cPort), HOST: '127.0.0.1', CC_TREEHOLE_COOLDOWN_MS: '0', CC_SMTP_INTERVAL_MS: '1' };
+    const app2 = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js'], { cwd: root, env: cenv, stdio: ['ignore', 'pipe', 'pipe'] });
+    let cloudSrv = null;
+    const cCall = async (jar, baseUrl, method, p, body, headers = {}) => {
+      const h = { ...headers };
+      if (jar && jar.cookie) h.Cookie = jar.cookie;
+      let payload;
+      if (body !== undefined && body !== null) { payload = JSON.stringify(body); h['Content-Type'] = 'application/json'; }
+      const res = await fetch(baseUrl + p, { method, headers: h, body: payload });
+      if (jar) jar.update(res);
+      const text = await res.text();
+      let json = null; try { json = JSON.parse(text); } catch { /* ignore */ }
+      return { status: res.status, json, text };
+    };
+    try {
+      let up = false;
+      for (let i = 0; i < 100 && !up; i++) { try { const r = await fetch(cBase + '/api/health'); up = r.ok; } catch { /* retry */ } if (!up) await sleep(100); }
+      ok(up, '云端测试实例启动');
+      const a2 = makeJar();
+      let r = await cCall(a2, cBase, 'POST', '/api/setup', {
+        school: '云端测试大学', college: '云端学院', grade: '2026级', className: '云端1班', term: '2026秋',
+        admin: { username: 'cloudbz', displayName: '云端班长', password: 'CloudPass!2026' },
+        rosterText: 'M2026901 甲同学 jia@example.com 13900009001\nM2026902 乙同学 yi@example.com 13900009002',
+      });
+      ok(r.status === 200, '云端测试：初始化班级');
+      await cCall(a2, cBase, 'POST', '/api/material/tasks', { type: 'collect', title: '云端测试任务', notice: '', deadline: '' });
+      let rp = await cCall(a2, cBase, 'GET', '/api/material/panel');
+      const cTask = rp.json.tasks[0]; const cDetail = rp.json.detail;
+      const cStDone = cDetail.statuses.find((s) => s.key === 's_done') || cDetail.statuses[0];
+      const cRoster = cDetail.students.map((s) => ({ id: s.rosterId, name: s.name }));
+      await cCall(a2, cBase, 'POST', '/api/collect/tasks', { title: '云端收集', description: '', deadline: null, allowTypes: ['doc'] });
+      // 未同意：打包拒绝
+      const bundleEnv = { ...process.env, DATA_DIR: cDataDir };
+      let b = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/make-cloud-bundle.mjs', '--out', cDist], { cwd: root, env: bundleEnv, encoding: 'utf8' });
+      ok(b.status !== 0 && !fs.existsSync(cDist), '未同意上云时打包脚本拒绝构建');
+      // 少勾选 400，全勾选 200
+      eq((await cCall(a2, cBase, 'POST', '/api/cloud/consent', { checks: { scope: true, l0: true, risk: true } })).status, 400, '少勾选一项同意返回 400');
+      r = await cCall(a2, cBase, 'POST', '/api/cloud/consent', { checks: { scope: true, l0: true, risk: true, notify: true } });
+      ok(r.status === 200 && r.json.consented === true, '4 项全勾选后同意上云');
+      b = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/make-cloud-bundle.mjs', '--out', cDist, '--url', cBase], { cwd: root, env: bundleEnv, encoding: 'utf8' });
+      ok(b.status === 0 && fs.existsSync(path.join(cDist, 'cloud-seed.json')), '同意后打包成功', (b.stderr || b.stdout || '').slice(0, 160));
+      const seedPath = path.join(cDist, 'cloud-seed.json');
+      const seedText = fs.existsSync(seedPath) ? fs.readFileSync(seedPath, 'utf8') : '';
+      ok(seedText && !/jia@example\.com|13900009001/.test(seedText) && !fs.existsSync(path.join(cDist, 'web/index.html')) && !fs.existsSync(path.join(cDist, 'server/api.js')), '快照无邮箱手机；发布目录只含云端白名单');
+      const seedObj = seedText ? JSON.parse(seedText) : {};
+      ok(seedObj.roster?.length === 2 && seedObj.roster.every((x) => !('email' in x) && !('phone' in x)), '快照名单 2 人且无邮箱/手机列');
+      const syncInfo = JSON.parse(fs.readFileSync(path.join(cDataDir, 'cloud-sync.json'), 'utf8'));
+      ok(!!syncInfo.token && seedObj.syncTokenHash && !seedText.includes(syncInfo.token), '同步令牌明文只在 data/cloud-sync.json，快照只存哈希');
+      r = await cCall(a2, cBase, 'GET', '/api/cloud/status');
+      ok(r.json.syncConfigured === true, '打包后本机显示同步令牌已生成');
+      // 启动云端
+      const cloudPort2 = await freePort();
+      const cloudBase = `http://127.0.0.1:${cloudPort2}`;
+      const cloudEnv = { ...process.env, DATA_DIR: cCloudData, PORT: String(cloudPort2), HOST: '127.0.0.1', CLOUD_SEED_FILE: seedPath };
+      cloudSrv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/cloud-entry.js'], { cwd: cDist, env: cloudEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      let cup = false;
+      for (let i = 0; i < 100 && !cup; i++) { try { const rr = await fetch(cloudBase + '/api/health'); cup = rr.ok; } catch { /* retry */ } if (!cup) await sleep(100); }
+      ok(cup, '云端轻量版服务启动');
+      if (cup) {
+        const ch = await fetch(cloudBase + '/api/health').then((x) => x.json());
+        ok(ch.mode === 'cloud-light' && ch.ok === true, '云端 health: mode=cloud-light');
+        eq((await fetch(cloudBase + '/api/mcp', { method: 'POST' })).status, 404, '云端不提供 /api/mcp（404）');
+        eq((await fetch(cloudBase + '/cloud-seed.json')).status, 404, '云端快照不能通过 HTTP 访问');
+        const cdb = new DatabaseSync(path.join(cCloudData, 'cloud.db'), { readOnly: true });
+        const cols = [];
+        for (const t of cdb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()) for (const c of cdb.prepare(`PRAGMA table_info(${t.name})`).all()) cols.push(`${t.name}.${c.name}`);
+        cdb.close();
+        ok(cols.length > 0 && !cols.some((x) => /\.(email|phone|mobile|idcard|original_name|stored_name|api_key|password|note|batches)\b/i.test(x)), '云端库物理上没有 L0 字段');
+        const ca = makeJar();
+        eq((await cCall(ca, cloudBase, 'POST', '/api/auth/login', { username: 'cloudbz', password: 'wrong-pass-1' })).status, 401, '云端错密码 401');
+        r = await cCall(ca, cloudBase, 'POST', '/api/auth/login', { username: 'cloudbz', password: 'CloudPass!2026' });
+        ok(r.status === 200 && r.json.user.role === 'owner', '云端可用本机账号登录');
+        r = await cCall(ca, cloudBase, 'GET', '/api/roster');
+        ok(r.status === 200 && r.json.roster.length === 2 && !r.text.includes('@') && !r.text.includes('1390000'), '云端名单无邮箱手机');
+        r = await cCall(ca, cloudBase, 'GET', '/api/collect/tasks');
+        ok(r.status === 200 && r.json.tasks.length === 1, '云端收集进度可读');
+        eq((await cCall(ca, cloudBase, 'GET', '/api/accounts')).status, 404, '云端没有账号管理接口');
+        eq((await cCall(ca, cloudBase, 'GET', '/api/audit')).status, 404, '云端没有审计接口');
+        r = await cCall(ca, cloudBase, 'POST', `/api/material/tasks/${cTask.id}/marks`, { rosterId: cRoster[1].id, statusId: cStDone.id, operator: '班委乙' });
+        ok(r.status === 200 && r.json.ok, '云端纸质点选写入成功（白名单）');
+        eq((await fetch(cloudBase + '/api/cloud/outbox')).status, 401, '拉取 outbox 无令牌 401');
+        const ob = await fetch(cloudBase + '/api/cloud/outbox?since=0', { headers: { Authorization: 'Bearer ' + syncInfo.token } });
+        const obJson = await ob.json();
+        ok(ob.status === 200 && obJson.items.length === 1 && obJson.items[0].kind === 'material_mark', '同步令牌拉取 outbox 得 1 条 material_mark');
+        r = await cCall(a2, cBase, 'POST', '/api/cloud/pull', { url: cloudBase });
+        ok(r.status === 200 && r.json.summary.total === 1 && r.json.summary.applied === 1, '本机回拉：应用 1 条', r.text.slice(0, 160));
+        rp = await cCall(a2, cBase, 'GET', '/api/material/panel');
+        const merged = rp.json.detail.students.find((s) => s.rosterId === cRoster[1].id);
+        ok(merged && merged.marked && merged.operator === '班委乙', '回拉后本机状态合并成功（操作人班委乙）', JSON.stringify(merged));
+        r = await cCall(a2, cBase, 'POST', '/api/cloud/pull', { url: cloudBase });
+        ok(r.status === 200 && r.json.summary.same === 1 && r.json.summary.applied === 0, '再次回拉幂等');
+        await cCall(a2, cBase, 'POST', '/api/cloud/revoke', {});
+        b = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/make-cloud-bundle.mjs', '--out', path.join(cloudTmp, 'dist-2')], { cwd: root, env: bundleEnv, encoding: 'utf8' });
+        ok(b.status !== 0, '撤回同意后打包再次被拒绝');
+        // 班委不能访问云端发布接口
+        r = await cCall(a2, cBase, 'POST', '/api/accounts', { username: 'cloudbw', displayName: '云端班委', role: 'admin', password: 'CloudBw2026!' });
+        const bw = makeJar();
+        r = await cCall(bw, cBase, 'POST', '/api/auth/login', { username: 'cloudbw', password: 'CloudBw2026!' });
+        ok(r.status === 200 && r.json.mustChangePassword === true, '云端测试：新建班委首次登录需改密');
+        await cCall(bw, cBase, 'POST', '/api/auth/change-password', { currentPassword: 'CloudBw2026!', newPassword: 'CloudBw2027!' });
+        eq((await cCall(bw, cBase, 'GET', '/api/cloud/status')).status, 403, '班委不能查看云端发布状态（403）');
+      }
+    } catch (e) {
+      ok(false, '云端轻量版自测段异常', (e && e.stack) || String(e));
+    } finally {
+      try { app2.kill(); } catch { /* ignore */ }
+      try { if (cloudSrv) cloudSrv.kill(); } catch { /* ignore */ }
+      await sleep(150);
+      try { fs.rmSync(cloudTmp, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
   /* ===================== E. 限流（300 次/分钟） ===================== */
   let hit429 = false;
   for (let i = 0; i < 330 && !hit429; i++) {
@@ -1215,7 +1336,7 @@ try {
   d = await demoFetch('GET', '/?demo=1');
   ok(d.status === 200 && /Class Copilot/.test(d.text), 'DEMO_ONLY /?demo=1 返回演示首页');
   d = await demoFetch('GET', '/api/health');
-  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.12.0' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.12.0 storage=memory', d.text.slice(0, 120));
+  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.13.0' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.13.0 storage=memory', d.text.slice(0, 120));
   d = await demoFetch('GET', '/api/setup/status');
   ok(d.status === 200 && d.json?.demo === true && d.json?.initialised === true, 'DEMO_ONLY setup/status 标记 demo=true');
   ok(!fs.existsSync(demoDataDir), 'DEMO_ONLY 不创建也不读取 DATA_DIR');
