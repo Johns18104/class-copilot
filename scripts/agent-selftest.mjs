@@ -7,7 +7,9 @@
  *  B. 服务启动 → HTTP 初始化班级与示例数据（收集/纸质/树洞/名单核查）→ 走 stdio 桥
  *     initialize / tools/list / tools/call 全部工具
  *  C. 断言所有工具输出、审计里没有邮箱/手机号/树洞原文；审计写入 agent.<tool>
+ *  C2. 草稿工具（draft_collect_task / draft_material_task / draft_mail_notice / draft_treehole_note / draft_urge）
  *  D. GET /api/agent/status 不含密钥；install-workbuddy.mjs 合并 mcp.json 并保留其它服务、坏 JSON 不覆盖
+ *  D2. 草稿确认生效 + 两级确认（班委提交 → 超管批准 / 驳回 / 忽略）
  *  E. 末尾验证限流 429（300 次/分钟）
  * 全通过退出 0；有失败打印明细并退出 1。
  */
@@ -17,7 +19,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { ensureAgentKey } from '../server/agent-routes.js';
+import { hashPassword } from '../server/security.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-agent-selftest-'));
@@ -216,6 +220,14 @@ try {
   const publicId = r.json.class.publicId;
   ok(!!publicId, '拿到班级 publicId');
 
+  // 班委（普通管理员 role=admin）账号：直接写入临时库，用于两级确认测试
+  const TMP_DB = path.join(dataDir, 'class-copilot.db');
+  const wbDb = new DatabaseSync(TMP_DB);
+  const classRow = wbDb.prepare('SELECT id FROM classes ORDER BY id LIMIT 1').get();
+  wbDb.prepare('INSERT INTO users (class_id, username, display_name, password_hash, role, created_at) VALUES (?,?,?,?,?,?)')
+    .run(classRow.id, 'banwei', '测试班委', hashPassword('Banwei2026!'), 'admin', new Date().toISOString());
+  wbDb.close();
+
   r = await call(admin, 'POST', '/api/collect/tasks', { title: '提交开题报告', description: '请上传 PDF', deadline: '2026-12-31T15:00:00+08:00' });
   ok(r.status === 200 && r.json?.ok, '创建收集任务', r.text.slice(0, 200));
   const collectTaskId = r.json.task.id;
@@ -273,8 +285,8 @@ try {
 
   m = await bridge.send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   const toolNames = (m.result?.tools || []).map((t) => t.name).sort();
-  eq(toolNames.length, 11, 'tools/list 返回 11 个工具');
-  for (const n of ['get_class_info', 'get_overview', 'list_tasks', 'collect_progress', 'material_progress', 'mail_summary', 'who_missing', 'treehole_unread', 'namecheck_summary', 'namecheck_ocr_prompts', 'get_drafts']) {
+  eq(toolNames.length, 16, 'tools/list 返回 16 个工具');
+  for (const n of ['get_class_info', 'get_overview', 'list_tasks', 'collect_progress', 'material_progress', 'mail_summary', 'who_missing', 'treehole_unread', 'namecheck_summary', 'namecheck_ocr_prompts', 'get_drafts', 'draft_collect_task', 'draft_material_task', 'draft_mail_notice', 'draft_treehole_note', 'draft_urge']) {
     ok(toolNames.includes(n), '工具存在：' + n);
   }
   ok((m.result?.tools || []).every((t) => t.description && t.inputSchema && t.inputSchema.type === 'object'), '每个工具都有 description 与 object inputSchema');
@@ -284,7 +296,7 @@ try {
   allToolTexts.push(t.text);
   ok(!t.isError && t.data.class?.name === '测试1班' && t.data.rosterCount === 5, 'get_class_info 班级名与人数');
   eq(t.data.notifyEmailConfigured, false, 'get_class_info notifyEmailConfigured=false');
-  ok(t.data.class?.school === '测试大学' && t.data.version === '0.11.0', 'get_class_info 学校与版本');
+  ok(t.data.class?.school === '测试大学' && t.data.version === '0.11.1', 'get_class_info 学校与版本');
 
   t = await bridge.callTool('get_overview');
   allToolTexts.push(t.text);
@@ -393,6 +405,103 @@ try {
   allToolTexts.push(t.text);
   ok(t.data.count === 0 && Array.isArray(t.data.drafts), 'get_drafts 当前为空');
 
+  /* ===================== C2. 草稿工具（不直接写业务数据） ===================== */
+  // 收集任务草稿：非法输入给可懂错误
+  t = await bridge.callTool('draft_collect_task', {});
+  ok(t.isError && /任务名称/.test(t.text), 'draft_collect_task 缺 title 报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_collect_task', { title: '坏时间', deadline: '不是时间' });
+  ok(t.isError && /截止时间/.test(t.text), 'draft_collect_task 坏 deadline 报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_collect_task', { title: '坏类型', allowTypes: ['exe'] });
+  ok(t.isError && /文件类型/.test(t.text), 'draft_collect_task 非法 allowTypes 报错');
+  allToolTexts.push(t.text);
+
+  t = await bridge.callTool('draft_collect_task', { title: '提交实验报告', description: 'PDF 版实验报告', deadline: '2026-12-31T23:59:00+08:00', allowTypes: ['doc', 'image'], maxMb: 30 });
+  allToolTexts.push(t.text);
+  const collectDraftId = t.data?.draftId;
+  ok(!t.isError && collectDraftId > 0 && t.data.kind === 'collect_task' && t.data.status === 'pending' && t.data.applied === false, 'draft_collect_task 生成草稿 pending 未生效');
+  ok(/提交实验报告/.test(t.data?.summary || '') && /待确认/.test(t.data?.nextStep || ''), '草稿摘要与下一步提示齐全');
+  t = await bridge.callTool('get_drafts');
+  allToolTexts.push(t.text);
+  ok(t.data.count === 1 && t.data.drafts[0].id === collectDraftId, 'get_drafts 列出 1 张草稿');
+  t = await bridge.callTool('list_tasks', { kind: 'collect' });
+  allToolTexts.push(t.text);
+  eq(t.data.count, 1, '草稿未确认前不产生收集任务');
+
+  // 纸质材料任务草稿：默认状态由系统自动加，自定义状态按草稿写入
+  t = await bridge.callTool('draft_material_task', { type: 'bad', title: 'x' });
+  ok(t.isError && /收集 \/ 发放 \/ 其他/.test(t.text), 'draft_material_task 非法 type 报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_material_task', { type: 'collect', title: '过期自动关闭', autoCloseAt: '2020-01-01T00:00:00+08:00' });
+  ok(t.isError && /晚于现在/.test(t.text), 'draft_material_task 过去时间自动关闭报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_material_task', { type: 'collect', title: '坏颜色', statuses: [{ label: '代交', color: 'pink' }] });
+  ok(t.isError && /颜色/.test(t.text), 'draft_material_task 非法颜色报错');
+  allToolTexts.push(t.text);
+  const futureIso = new Date(Date.now() + 3 * 86400 * 1000).toISOString();
+  t = await bridge.callTool('draft_material_task', {
+    type: 'collect', title: '收实验报告纸质版', deadline: '12月31日', autoCloseAt: futureIso,
+    statuses: [{ label: '代交', color: 'blue', isDone: true }, { label: '缺材料', color: 'red' }],
+  });
+  allToolTexts.push(t.text);
+  const materialDraftId = t.data?.draftId;
+  ok(!t.isError && materialDraftId > 0 && /纸质材料任务/.test(t.data?.summary || ''), 'draft_material_task 生成草稿');
+  ok(/代交/.test(t.data?.summary || '') && /缺材料/.test(t.data?.summary || ''), '草稿摘要列出自定义状态');
+
+  // 邮件通知草稿
+  t = await bridge.callTool('draft_mail_notice', { subject: '', body: 'x' });
+  ok(t.isError && /主题/.test(t.text), 'draft_mail_notice 缺主题报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_mail_notice', { subject: '测试', body: 'x', targets: ['张三'] });
+  ok(t.isError && /重名/.test(t.text), 'draft_mail_notice 重名需带学号报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_mail_notice', { subject: '测试', body: 'x', targets: ['查无此人'] });
+  ok(t.isError && /找不到/.test(t.text), 'draft_mail_notice 名单外姓名报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_mail_notice', { subject: '提交实验报告提醒', body: '请于下周三前提交实验报告。', targets: ['李四', '王五'] });
+  allToolTexts.push(t.text);
+  const mailDraftId = t.data?.draftId;
+  ok(!t.isError && mailDraftId > 0 && /2 位同学/.test(t.data?.summary || ''), 'draft_mail_notice 生成草稿（解析 2 位收件人）');
+  t = await bridge.callTool('draft_mail_notice', { subject: '全班通知', body: '明天开班会。' });
+  allToolTexts.push(t.text);
+  const allMailDraftId = t.data?.draftId;
+  ok(!t.isError && /全班/.test(t.data?.summary || ''), 'draft_mail_notice 不传 targets 表示全班');
+  // 全班草稿随后忽略掉，避免影响后续计数
+  let rr0 = await call(admin, 'POST', `/api/agent/drafts/${allMailDraftId}/dismiss`, {});
+  ok(rr0.status === 200 && rr0.json?.draft?.status === 'dismissed', '忽略全班通知草稿');
+
+  // 树洞备注草稿
+  const thList = await bridge.callTool('treehole_unread');
+  allToolTexts.push(thList.text);
+  const thPostId = thList.data.posts[thList.data.posts.length - 1].id;
+  t = await bridge.callTool('draft_treehole_note', { postId: thPostId, markStatus: 'bad' });
+  ok(t.isError && /markStatus/.test(t.text), 'draft_treehole_note 非法状态报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_treehole_note', { postId: 99999, note: 'x' });
+  ok(t.isError && /99999/.test(t.text), 'draft_treehole_note 留言不存在报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_treehole_note', { postId: thPostId, note: '已关注，明天找同学聊聊', markStatus: 'done' });
+  allToolTexts.push(t.text);
+  const treeholeDraftId = t.data?.draftId;
+  ok(!t.isError && treeholeDraftId > 0 && /树洞留言/.test(t.data?.summary || ''), 'draft_treehole_note 生成草稿');
+  const dbTh = new DatabaseSync(TMP_DB);
+  const thRow0 = dbTh.prepare('SELECT status, note FROM treehole_posts WHERE id = ?').get(thPostId);
+  dbTh.close();
+  ok(thRow0.status === 'unread' && !thRow0.note, '草稿未确认前树洞留言未被修改');
+
+  // 提醒正文（只返回文本、不落库）
+  t = await bridge.callTool('draft_urge', { kind: 'collect', taskId: collectTaskId });
+  allToolTexts.push(t.text);
+  ok(!t.isError && t.data.sent === false && /未交提醒/.test(t.data?.message || '') && t.data.missingCount === 4, 'draft_urge 收集任务返回提醒正文 4 人');
+  ok(t.data.targets.includes('李四') && t.data.targets.includes('王五') && t.data.targets.includes('赵六') && t.data.targets.length === 4, 'draft_urge 只列未交同学姓名（李四/王五/赵六/另一位张三）');
+  t = await bridge.callTool('draft_urge', { kind: 'material', taskId: materialId });
+  allToolTexts.push(t.text);
+  ok(!t.isError && t.data.hasTargets === true && /纸质材料收集提醒/.test(t.data?.message || '') && t.data.missingCount === 3, 'draft_urge 纸质任务返回提醒正文 3 人');
+  t = await bridge.callTool('draft_urge', { kind: 'bad', taskId: 1 });
+  ok(t.isError, 'draft_urge 非法 kind 报错');
+  allToolTexts.push(t.text);
+
   /* ===================== D. 不泄露 + 审计 + 状态 + 安装脚本 ===================== */
   const joined = allToolTexts.join('\n');
   ok(!/example\.com/.test(joined), '所有工具输出不含邮箱');
@@ -400,13 +509,13 @@ try {
   ok(!joined.includes(agentKey), '所有工具输出不含本机 key');
 
   r = await call(admin, 'GET', '/api/agent/status');
-  ok(r.status === 200 && r.json?.enabled === true && r.json?.local === true && r.json?.toolCount === 11, 'agent/status 已启用且 11 个工具');
-  eq(r.json?.pendingDrafts, 0, 'agent/status pendingDrafts=0');
+  ok(r.status === 200 && r.json?.enabled === true && r.json?.local === true && r.json?.toolCount === 16, 'agent/status 已启用且 16 个工具');
+  ok(r.json?.pendingDrafts === 4 && r.json?.pendingApprovals === 0, 'agent/status pendingDrafts=4 pendingApprovals=0', JSON.stringify(r.json));
   ok(!r.text.includes(agentKey), 'agent/status 响应不含密钥');
 
   r = await call(admin, 'GET', '/api/audit');
   const entries = r.json?.entries || [];
-  for (const name of ['get_class_info', 'get_overview', 'list_tasks', 'collect_progress', 'material_progress', 'mail_summary', 'who_missing', 'treehole_unread', 'namecheck_summary', 'namecheck_ocr_prompts', 'get_drafts']) {
+  for (const name of ['get_class_info', 'get_overview', 'list_tasks', 'collect_progress', 'material_progress', 'mail_summary', 'who_missing', 'treehole_unread', 'namecheck_summary', 'namecheck_ocr_prompts', 'get_drafts', 'draft_collect_task', 'draft_material_task', 'draft_mail_notice', 'draft_treehole_note', 'draft_urge']) {
     ok(entries.some((e) => e.action === 'agent.' + name), '审计存在 agent.' + name);
   }
   const agentAudit = entries.filter((e) => String(e.action).startsWith('agent.'));
@@ -454,6 +563,117 @@ try {
   eq(bad.status, 1, '坏 JSON 时安装脚本退出码 1');
   eq(fs.readFileSync(badFile, 'utf8'), '{ not json', '坏 JSON 时原文件未被改动');
   ok(/class-copilot/.test(bad.stdout + bad.stderr), '坏 JSON 时打印手动合并片段');
+
+  /* ===================== D2. 草稿确认生效 + 两级确认 ===================== */
+  const banwei = makeJar();
+  r = await call(banwei, 'POST', '/api/auth/login', { username: 'banwei', password: 'Banwei2026!' });
+  ok(r.status === 200 && r.json?.user?.role === 'admin', '班委账号登录（role=admin）', r.text.slice(0, 160));
+
+  // 模拟两张草稿由班委账号生成（本机 MCP 默认以超管身份写入；这里直接改临时库 created_by）
+  let dbw = new DatabaseSync(TMP_DB);
+  const banweiId = dbw.prepare("SELECT id FROM users WHERE username = 'banwei'").get().id;
+  dbw.prepare('UPDATE agent_drafts SET created_by = ? WHERE id IN (?, ?)').run(banweiId, mailDraftId, treeholeDraftId);
+  dbw.close();
+
+  r = await call(banwei, 'GET', '/api/agent/drafts');
+  ok(r.status === 200 && r.json?.isOwner === false && r.json?.drafts?.length === 2, '班委只看到自己账号的 2 张草稿', JSON.stringify({ n: r.json?.drafts?.length }));
+  ok(!r.text.includes('example.com') && !/139000000/.test(r.text), '草稿列表不含邮箱手机');
+  ok(!r.text.includes(agentKey), '草稿列表不含本机 key');
+
+  r = await call(banwei, 'POST', `/api/agent/drafts/${mailDraftId}/confirm`, {});
+  eq(r.status, 403, '班委不能直接确认执行（403）');
+  ok(/提交/.test(r.json?.error || ''), '提示班委走提交审批');
+  r = await call(banwei, 'POST', `/api/agent/drafts/${collectDraftId}/submit`, {});
+  eq(r.status, 403, '班委不能提交超管生成的草稿（403）');
+  r = await call(admin, 'POST', `/api/agent/drafts/${mailDraftId}/confirm`, {});
+  eq(r.status, 409, '超管不能对班委草稿点 confirm，应走批准（409）');
+
+  r = await call(banwei, 'POST', `/api/agent/drafts/${mailDraftId}/submit`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'submitted', '班委提交通知草稿 → submitted', r.text.slice(0, 160));
+  r = await call(banwei, 'POST', `/api/agent/drafts/${treeholeDraftId}/submit`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'submitted', '班委提交树洞备注草稿 → submitted');
+  r = await call(admin, 'GET', '/api/agent/status');
+  ok(r.json?.pendingDrafts === 2 && r.json?.pendingApprovals === 2, '超管角标：待确认 2 / 待审批 2', JSON.stringify(r.json));
+
+  r = await call(banwei, 'POST', `/api/agent/drafts/${treeholeDraftId}/approve`, {});
+  eq(r.status, 403, '班委不能批准草稿（403）');
+  r = await call(admin, 'POST', `/api/agent/drafts/${treeholeDraftId}/reject`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'rejected', '超管驳回草稿 → rejected');
+  r = await call(banwei, 'POST', `/api/agent/drafts/${treeholeDraftId}/dismiss`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'dismissed', '被驳回后班委可忽略');
+  r = await call(admin, 'POST', `/api/agent/drafts/${treeholeDraftId}/approve`, {});
+  eq(r.status, 409, '已忽略的草稿不能再批准（409）');
+  dbw = new DatabaseSync(TMP_DB);
+  const thRow1 = dbw.prepare('SELECT status, note FROM treehole_posts WHERE id = ?').get(thPostId);
+  dbw.close();
+  ok(thRow1.status === 'unread' && !thRow1.note, '被驳回/忽略的树洞草稿没有修改留言');
+
+  // 超管批准通知草稿 → 真正创建发送记录与待发任务
+  r = await call(admin, 'POST', `/api/agent/drafts/${mailDraftId}/approve`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'confirmed', '超管批准通知草稿 → confirmed', r.text.slice(0, 200));
+  const mailSendId = r.json?.result?.sendId;
+  ok(mailSendId > 0 && r.json?.result?.toSend === 2 && r.json?.result?.jobId > 0, '批准后创建邮件批次与待发任务（2 人）', JSON.stringify(r.json?.result || {}));
+  r = await call(admin, 'GET', '/api/mail/sends');
+  const noticeSend = (r.json?.sends || []).find((x) => x.id === mailSendId);
+  ok(noticeSend && noticeSend.kind === 'notice' && noticeSend.subject === '提交实验报告提醒' && noticeSend.total === 2 && noticeSend.channel === 'workbuddy', '发送记录：普通通知、主题正确、2 人、WorkBuddy 通道', JSON.stringify(noticeSend ? { k: noticeSend.kind, s: noticeSend.subject, t: noticeSend.total, c: noticeSend.channel } : null));
+  r = await call(admin, 'GET', `/api/mail/sends/${mailSendId}`);
+  ok(r.status === 200 && (r.json?.items || r.json?.send?.items || []).length === 2, '发送明细含 2 位收件人');
+
+  // 回归：网页「发通知」接口在抽出共享发送逻辑后仍正常
+  r = await call(admin, 'POST', '/api/mail/notices', { subject: '网页发通知回归', body: '请大家查看群通知。', rosterIds: [roster[1].id] });
+  ok(r.status === 200 && r.json?.send?.total === 1 && r.json?.job?.id > 0, '网页「发通知」接口回归正常（1 人，WorkBuddy 通道）', r.text.slice(0, 200));
+  r = await call(admin, 'POST', '/api/mail/notices', { subject: '缺收件人', body: 'x', rosterIds: [] });
+  eq(r.status, 400, '网页「发通知」缺收件人返回 400');
+
+  // 超管确认收集任务草稿 → 真正建任务
+  r = await call(admin, 'POST', `/api/agent/drafts/${collectDraftId}/confirm`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'confirmed' && r.json?.result?.taskId > 0, '超管确认收集任务草稿并创建任务', r.text.slice(0, 200));
+  const newCollectTaskId = r.json?.result?.taskId;
+  r = await call(admin, 'GET', '/api/collect/tasks');
+  const newTask = (r.json?.tasks || []).find((x) => x.id === newCollectTaskId);
+  ok(newTask && newTask.title === '提交实验报告' && newTask.total === 5 && newTask.maxMb === 30 && newTask.description === 'PDF 版实验报告', '新收集任务生效：标题/说明/5 人/30MB', JSON.stringify(newTask || {}));
+  ok(Array.isArray(newTask?.allowTypes) && newTask.allowTypes.join(',') === 'doc,image', '新收集任务允许类型 doc,image');
+  r = await call(admin, 'POST', `/api/agent/drafts/${collectDraftId}/confirm`, {});
+  eq(r.status, 409, '已确认草稿不能重复确认（409）');
+
+  // 超管确认纸质材料任务草稿 → 真正建任务 + 内置状态 + 自定义状态
+  r = await call(admin, 'POST', `/api/agent/drafts/${materialDraftId}/confirm`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'confirmed' && r.json?.result?.taskId > 0, '超管确认纸质材料任务草稿并创建任务', r.text.slice(0, 200));
+  const newMatId = r.json?.result?.taskId;
+  r = await call(admin, 'GET', `/api/material/panel?taskId=${newMatId}`);
+  const sts = r.json?.detail?.statuses || [];
+  ok(sts.some((x) => x.key === 's_done' && x.isDone) && sts.some((x) => x.key === 's_missing' && !x.isDone), '纸质新任务内置 已交/未交 状态齐全');
+  const stDai = sts.find((x) => x.label === '代交');
+  const stQue = sts.find((x) => x.label === '缺材料');
+  ok(stDai && stDai.isDone === true && stDai.color === 'blue' && stQue && stQue.isDone === false && stQue.color === 'red', '自定义状态按草稿写入（代交计入已交、缺材料不计入）');
+  eq(r.json?.detail?.students?.length, 5, '纸质新任务默认全班 5 人');
+  r = await call(admin, 'GET', '/api/agent/status');
+  ok(r.json?.pendingDrafts === 0 && r.json?.pendingApprovals === 0, '全部处理完后待确认 0 / 待审批 0', JSON.stringify(r.json));
+
+  // 忽略：新建一张草稿 → dismiss → 不生效
+  t = await bridge.callTool('draft_collect_task', { title: '要被忽略的任务' });
+  allToolTexts.push(t.text);
+  const dismissId = t.data?.draftId;
+  r = await call(admin, 'POST', `/api/agent/drafts/${dismissId}/dismiss`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'dismissed', '忽略草稿 → dismissed');
+  r = await call(admin, 'GET', '/api/collect/tasks');
+  ok(!(r.json?.tasks || []).some((x) => x.title === '要被忽略的任务'), '被忽略的草稿没有创建任务');
+  r = await call(admin, 'POST', `/api/agent/drafts/${dismissId}/confirm`, {});
+  eq(r.status, 409, '已忽略草稿不能再确认（409）');
+  t = await bridge.callTool('get_drafts');
+  ok(t.data.count === 0, 'get_drafts 不再列出已处理草稿');
+
+  // 审计：草稿流转动作齐全，且不含邮箱/手机/密钥
+  dbw = new DatabaseSync(TMP_DB);
+  const audRows = dbw.prepare('SELECT action, detail FROM audit_log').all();
+  dbw.close();
+  const audActions = [...new Set(audRows.map((x) => x.action))];
+  for (const a of ['agent.draft.create', 'agent.draft.submit', 'agent.draft.approve', 'agent.draft.confirm', 'agent.draft.reject', 'agent.draft.dismiss', 'collect.task.create', 'material.task.create', 'mail.notice.send']) {
+    ok(audActions.includes(a), '审计存在 ' + a);
+  }
+  const draftAuditText = audRows.filter((x) => String(x.action).startsWith('agent.')).map((x) => x.detail).join('\n');
+  ok(!/example\.com/.test(draftAuditText) && !/139000000/.test(draftAuditText), '草稿审计不含邮箱手机');
+  ok(!draftAuditText.includes(agentKey), '草稿审计不含本机 key');
 
   /* ===================== E. 限流（300 次/分钟） ===================== */
   let hit429 = false;

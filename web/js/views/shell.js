@@ -6,9 +6,11 @@ import { renderMaterial } from './material.js';
 import { renderMail } from './mail.js';
 import { renderTreehole } from './treehole.js';
 import { renderNamecheck } from './namecheck.js';
+import { renderDrafts } from './drafts.js';
 
 const TABS = [
   { id: 'overview', label: '总览' },
+  { id: 'drafts', label: '待确认' },
   { id: 'collect', label: '文档收集' },
   { id: 'material', label: '纸质材料收发统计' },
   { id: 'mail', label: '邮件通知' },
@@ -70,7 +72,20 @@ const ACTION_LABELS = {
   'namecheck.roster.remove': '移出核对任务名单',
   'namecheck.ai.save': '保存名单核查识图配置',
   'namecheck.ai.delete': '清除名单核查识图配置',
+  'agent.draft.create': '智能体 · 生成草稿',
+  'agent.draft.confirm': '智能体草稿 · 确认执行',
+  'agent.draft.submit': '智能体草稿 · 提交待审批',
+  'agent.draft.approve': '智能体草稿 · 批准执行',
+  'agent.draft.reject': '智能体草稿 · 驳回',
+  'agent.draft.dismiss': '智能体草稿 · 忽略',
 };
+
+/** 审计动作名 → 中文；agent.<工具名> 统一显示为智能体工具调用 */
+function actionLabel(action) {
+  if (ACTION_LABELS[action]) return ACTION_LABELS[action];
+  if (typeof action === 'string' && action.startsWith('agent.')) return `智能体工具调用（${action.slice(6)}）`;
+  return action;
+}
 
 export function normalizeTab(tab) {
   return TABS.some((t) => t.id === tab) ? tab : 'overview';
@@ -84,9 +99,15 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
   const content = h('div', { class: 'content' });
 
   const treeholeBadge = h('span', { class: 'nav-badge hidden' });
+  const draftBadge = h('span', { class: 'nav-badge hidden' });
+  let draftNav = null;
   const navItems = TABS.map((t) => {
     if (t.id === 'treehole') {
       return h('a', { class: t.id === tab ? 'nav-item active' : 'nav-item', href: `#/${t.id}` }, h('span', { text: t.label }), treeholeBadge);
+    }
+    if (t.id === 'drafts') {
+      draftNav = h('a', { class: (t.id === tab ? 'nav-item active' : 'nav-item') + (t.id === tab ? '' : ' hidden'), href: `#/${t.id}` }, h('span', { text: t.label }), draftBadge);
+      return draftNav;
     }
     return h('a', { class: t.id === tab ? 'nav-item active' : 'nav-item', href: `#/${t.id}` }, t.label);
   });
@@ -129,7 +150,8 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
     )
   );
 
-  if (tab === 'collect') renderCollect(content, { cls, sub });
+  if (tab === 'drafts') renderDrafts(content, { me });
+  else if (tab === 'collect') renderCollect(content, { cls, sub });
   else if (tab === 'material') renderMaterial(content, { cls, sub });
   else if (tab === 'mail') renderMail(content, { cls });
   else if (tab === 'treehole') renderTreehole(content, { cls });
@@ -140,6 +162,32 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
   else renderOverview(content, { me, cls });
 
   refreshTreeholeBadge(treeholeBadge);
+  refreshDraftBadge(draftNav, draftBadge);
+}
+
+/** 侧栏「待确认」角标与显隐：有 pending/submitted 草稿才显示；挂载后拉一次，之后 30 秒刷新；草稿操作后立即刷新 */
+function refreshDraftBadge(navItem, badge) {
+  if (!navItem || !badge) return;
+  if (isDemo()) { navItem.classList.add('hidden'); return; }
+  let timer = null;
+  const tick = async () => {
+    if (!badge.isConnected) {
+      if (timer) clearInterval(timer);
+      window.removeEventListener('cc-drafts-changed', tick);
+      return;
+    }
+    try {
+      const res = await api('/api/agent/status');
+      const n = (res.pendingDrafts || 0) + (res.pendingApprovals || 0);
+      badge.textContent = n > 99 ? '99+' : String(n);
+      badge.classList.toggle('hidden', n <= 0);
+      const onDraftPage = navItem.classList.contains('active');
+      navItem.classList.toggle('hidden', n <= 0 && !onDraftPage);
+    } catch { /* 未登录或网络抖动时静默 */ }
+  };
+  window.addEventListener('cc-drafts-changed', tick);
+  tick();
+  timer = setInterval(tick, 30000);
 }
 
 /** 侧栏「匿名树洞」未读数角标：挂载后拉一次，之后每 30 秒刷新；侧栏被换掉后自动停止 */
@@ -166,8 +214,37 @@ async function renderOverview(el, { me, cls }) {
     h('div', { class: 'hero-meta', text: `管理员：${me.displayName}（${me.username}）` })
   );
 
+  const demo = isDemo();
+
   try {
     const data = await api('/api/overview');
+    let agentStatus = null;
+    if (!demo) {
+      try { agentStatus = await api('/api/agent/status'); } catch { /* 状态卡片加载失败不影响总览 */ }
+    }
+    const draftActive = agentStatus ? (agentStatus.pendingDrafts || 0) + (agentStatus.pendingApprovals || 0) : 0;
+    const draftPanel = !demo && draftActive > 0
+      ? h('div', { class: 'panel' },
+          h('div', { class: 'row row-between' },
+            h('div', {},
+              h('h2', { text: '待确认草稿' }),
+              h('p', { class: 'desc', text: `智能体生成了 ${draftActive} 张草稿，核对确认后才会真正生效（不会自动建任务或发通知）。` })
+            ),
+            h('a', { class: 'btn btn-primary btn-sm', href: '#/drafts' }, '去待确认页查看')
+          )
+        )
+      : null;
+    const agentPanel = demo ? null : h('div', { class: 'panel' },
+      h('div', { class: 'row row-between' },
+        h('div', {},
+          h('h2', { text: 'WorkBuddy 智能体接入' }),
+          h('p', { class: 'desc', text: agentStatus && agentStatus.enabled
+            ? `已启用（本机 MCP，共 ${agentStatus.toolCount} 个工具）：可以在本机 WorkBuddy 里用自然语言查班级事务、生成建任务 / 发通知草稿；写操作只生成草稿，到「待确认」由你确认后才生效。数据不出本机。`
+            : '未启用：在应用目录执行 node scripts/install-workbuddy.mjs 生成密钥并接入本机 WorkBuddy，然后重启 WorkBuddy 桌面端即可用自然语言查班级事务。' })
+        ),
+        h('span', { class: agentStatus && agentStatus.enabled ? 'badge badge-ok' : 'badge', text: agentStatus && agentStatus.enabled ? '已启用' : '未启用' })
+      )
+    );
     const stats = h('div', { class: 'stats stats-5' },
       statCard(data.stats.rosterCount, '班级名单人数'),
       statCard(data.stats.openTasks || 0, '进行中的收集任务'),
@@ -179,7 +256,7 @@ async function renderOverview(el, { me, cls }) {
     const rows = (data.recentAudit || []).map((e) => h('tr', {},
       h('td', { class: 'muted', text: fmtTime(e.createdAt) }),
       h('td', { text: e.actorName || '系统' }),
-      h('td', { text: ACTION_LABELS[e.action] || e.action }),
+      h('td', { text: actionLabel(e.action) }),
       h('td', { text: e.detail || '' })
     ));
 
@@ -199,7 +276,7 @@ async function renderOverview(el, { me, cls }) {
       h('div', { class: 'action-row' }, h('a', { class: 'btn btn-ghost btn-sm', href: '/?demo=1' }, '打开演示模式（只读）'))
     );
 
-    mount(el, header, stats, ...writable(roadmap), recent);
+    mount(el, header, draftPanel, stats, agentPanel, ...writable(roadmap), recent);
   } catch (e) {
     toast(e.message || '加载失败', 'err');
     mount(el, header, h('div', { class: 'panel' }, h('div', { class: 'empty', text: e.message || '加载失败' })));
@@ -293,7 +370,7 @@ async function renderAudit(el) {
     const rows = entries.map((e) => h('tr', {},
       h('td', { class: 'muted', text: fmtTime(e.createdAt) }),
       h('td', { text: e.actorName || '系统' }),
-      h('td', { text: ACTION_LABELS[e.action] || e.action }),
+      h('td', { text: actionLabel(e.action) }),
       h('td', { text: e.detail || '' })
     ));
     mount(el, h('div', { class: 'panel' },

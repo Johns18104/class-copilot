@@ -82,6 +82,46 @@ export function createMailRoutes({ store, config, mailer, requireUser, appBase }
     });
   }
 
+  /** 创建并发送一封普通邮件通知（网页「发通知」与智能体草稿确认共用）；返回 { sendId, jobId, toSendCount, skipped } */
+  function sendNotice({ classId, actor, subject, body, rosterIds, baseUrl }) {
+    const subj = str(subject, 120);
+    if (!subj) fail(400, '请填写邮件主题');
+    const text = String(body ?? '').trim().slice(0, 5000);
+    if (!text) fail(400, '请填写邮件正文');
+    const ids = Array.isArray(rosterIds) ? [...new Set(rosterIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : [];
+    if (!ids.length) fail(400, '请选择收件人');
+    const roster = new Map(store.listRoster(classId).map((r) => [r.id, r]));
+    const recipients = [];
+    const missing = [];
+    for (const rid of ids) {
+      const r = roster.get(rid);
+      if (!r) fail(400, '名单里有同学已被删除，请刷新页面重试');
+      if (!r.email || !EMAIL_RE.test(r.email)) { missing.push(r.name); continue; }
+      recipients.push({ rosterId: r.id, name: r.name, studentNo: r.studentNo || '', email: r.email.trim() });
+    }
+    if (missing.length) fail(400, `这些同学没有邮箱（或邮箱格式不正确），请先到「班级名单」补全：${missing.join('、')}`);
+    const ch = channelFor(classId);
+    const u = { classId, id: actor.id ?? null, displayName: actor.name || '' };
+    const items = dedupeItems(classId, subj, recipients);
+    const toSend = items.filter((i) => i.status === 'pending');
+    const skippedList = items.filter((i) => i.status === 'skipped').map((i) => ({ name: i.name, email: i.email }));
+    let jobId = null;
+    if (ch.channel === 'workbuddy' && toSend.length) {
+      jobId = createJob({
+        u, baseUrl, kind: 'mail_notice', subject: subj, message: text,
+        targets: toSend.map((t) => ({ rosterId: t.rosterId, name: t.name, studentNo: t.studentNo, email: t.email })),
+      });
+    }
+    const sendId = store.createMailSend({
+      classId, kind: 'notice', channel: ch.channel, subject: subj, body: text, jobId, baseUrl, items,
+      createdBy: u.id, createdByName: u.displayName,
+    });
+    kickSend(ch.channel, sendId, toSend.length);
+    store.audit(classId, { id: u.id, name: u.displayName }, 'mail.notice.send',
+      `发送邮件通知「${subj}」：${toSend.length} 人（${CHANNEL_LABEL[ch.channel]}${skippedList.length ? `，防重复跳过 ${skippedList.length} 人` : ''}）`);
+    return { sendId, jobId, toSendCount: toSend.length, skipped: skippedList };
+  }
+
   /** 直连 SMTP 批次：排队发送；若没有需要发的（全被防重复跳过），直接标完成 */
   function kickSend(channel, sendId, pendingCount) {
     if (channel === 'smtp' && pendingCount > 0) { mailer.queueSmtpSend(sendId); return; }
@@ -187,48 +227,17 @@ export function createMailRoutes({ store, config, mailer, requireUser, appBase }
     'POST /api/mail/notices': async (ctx) => {
       const u = requireUser(ctx);
       const b = ctx.body || {};
-      const subject = str(b.subject, 120);
-      if (!subject) fail(400, '请填写邮件主题');
-      const body = String(b.body ?? '').trim().slice(0, 5000);
-      if (!body) fail(400, '请填写邮件正文');
-      const ids = Array.isArray(b.rosterIds) ? [...new Set(b.rosterIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : [];
-      if (!ids.length) fail(400, '请选择收件人');
-      const roster = new Map(store.listRoster(u.classId).map((r) => [r.id, r]));
-      const recipients = [];
-      const missing = [];
-      for (const rid of ids) {
-        const r = roster.get(rid);
-        if (!r) fail(400, '名单里有同学已被删除，请刷新页面重试');
-        if (!r.email || !EMAIL_RE.test(r.email)) { missing.push(r.name); continue; }
-        recipients.push({ rosterId: r.id, name: r.name, studentNo: r.studentNo || '', email: r.email.trim() });
-      }
-      if (missing.length) fail(400, `这些同学没有邮箱（或邮箱格式不正确），请先到「班级名单」补全：${missing.join('、')}`);
-      const ch = channelFor(u.classId);
       const baseUrl = appBase(ctx);
-      const items = dedupeItems(u.classId, subject, recipients);
-      const toSend = items.filter((i) => i.status === 'pending');
-      const skippedList = items.filter((i) => i.status === 'skipped').map((i) => ({ name: i.name, email: i.email }));
-      let jobId = null;
-      let job = null;
-      if (ch.channel === 'workbuddy' && toSend.length) {
-        jobId = createJob({
-          u, baseUrl, kind: 'mail_notice', subject, message: body,
-          targets: toSend.map((t) => ({ rosterId: t.rosterId, name: t.name, studentNo: t.studentNo, email: t.email })),
-        });
-        job = store.getNotifyJob(u.classId, jobId);
-      }
-      const sendId = store.createMailSend({
-        classId: u.classId, kind: 'notice', channel: ch.channel, subject, body, jobId, baseUrl, items,
-        createdBy: u.id, createdByName: u.displayName,
+      const out = sendNotice({
+        classId: u.classId, actor: { id: u.id, name: u.displayName },
+        subject: b.subject, body: b.body, rosterIds: b.rosterIds, baseUrl,
       });
-      kickSend(ch.channel, sendId, toSend.length);
-      store.audit(u.classId, { id: u.id, name: u.displayName }, 'mail.notice.send',
-        `发送邮件通知「${subject}」：${toSend.length} 人（${CHANNEL_LABEL[ch.channel]}${skippedList.length ? `，防重复跳过 ${skippedList.length} 人` : ''}）`);
+      const job = out.jobId ? store.getNotifyJob(u.classId, out.jobId) : null;
       return {
         ok: true,
-        send: mapSend(store.getMailSend(u.classId, sendId), store.listMailSendItems(sendId)),
+        send: mapSend(store.getMailSend(u.classId, out.sendId), store.listMailSendItems(out.sendId)),
         job: job ? mapNotifyJob(job, { includePrompt: true, baseUrl, root: config.root }) : null,
-        skipped: skippedList,
+        skipped: out.skipped,
       };
     },
 
@@ -602,5 +611,5 @@ export function createMailRoutes({ store, config, mailer, requireUser, appBase }
     },
   };
 
-  return routes;
+  return { handlers: routes, sendNotice };
 }

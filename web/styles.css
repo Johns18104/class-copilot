@@ -1054,3 +1054,26 @@ select.fb-input { padding: 10px 12px; width: 100%; }
 @media (max-width: 860px) {
   .demo-banner { margin: 10px 16px 0; }
 }
+
+/* ---------------- 智能体草稿 · 待确认页（#/drafts，0.11.1） ---------------- */
+.draft-list { display: flex; flex-direction: column; gap: 12px; }
+.draft-card { border: 1px solid var(--line); background: var(--panel-2); border-radius: 12px; padding: 14px 16px; }
+.draft-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.draft-status { font-size: 12px; font-weight: 650; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
+.draft-status-pending { color: var(--warn); }
+.draft-status-submitted { color: var(--brand); }
+.draft-status-confirmed { color: var(--ok); }
+.draft-status-rejected { color: var(--danger); }
+.draft-status-dismissed { color: var(--text-3); }
+.draft-time { margin-left: auto; font-size: 12px; color: var(--text-3); }
+.draft-summary { font-size: 14px; font-weight: 600; color: var(--text); margin-top: 8px; word-break: break-word; }
+.draft-params { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.draft-body { white-space: pre-wrap; word-break: break-word; }
+.draft-hint { font-size: 12px; color: var(--text-3); margin-top: 10px; }
+.draft-actions { margin-top: 10px; }
+.draft-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-color: var(--ok); }
+.draft-result-main { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.draft-note { border-color: var(--brand); background: var(--brand-weak); }
+@media (max-width: 720px) {
+  .draft-time { margin-left: 0; width: 100%; }
+}

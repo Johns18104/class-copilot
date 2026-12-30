@@ -10,6 +10,7 @@ import { createMailRoutes } from './mail-routes.js';
 import { createTreeholeRoutes } from './treehole-routes.js';
 import { createNamecheckRoutes } from './namecheck-routes.js';
 import { createAgentRoutes } from './agent-routes.js';
+import { collectTaskInput, materialTaskInput, createMaterialTaskFromInput, parseAllowTypes, parseDeadline, parseMaxMb, parseMaterialAutoClose } from './task-input.js';
 
 const COOKIE_NAME = 'cc_session';
 const STUDENT_COOKIE = 'cc_stu';
@@ -24,7 +25,6 @@ const FILE_TYPES = {
   image: { label: '图片', exts: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif'] },
   archive: { label: '压缩包', exts: ['zip', 'rar', '7z'] },
 };
-const DEFAULT_ALLOW_TYPES = ['doc', 'sheet', 'image'];
 const ALLOWED_EXTS = new Set(Object.values(FILE_TYPES).flatMap((t) => t.exts));
 const EXT_MIME = {
   pdf: 'application/pdf', doc: 'application/msword',
@@ -39,28 +39,7 @@ const EXT_MIME = {
 
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
 
-function parseAllowTypes(input) {
-  const list = Array.isArray(input) ? input : String(input ?? '').split(',');
-  const keys = [];
-  for (const raw of list) {
-    const k = String(raw || '').trim();
-    if (FILE_TYPES[k] && !keys.includes(k)) keys.push(k);
-  }
-  return keys;
-}
-
-function parseDeadline(input) {
-  if (input === null || input === undefined || input === '') return null;
-  const d = new Date(input);
-  if (Number.isNaN(d.getTime())) fail(400, '截止时间格式不正确');
-  return d.toISOString();
-}
-
-function parseMaxMb(input) {
-  const n = Number(input);
-  if (!Number.isFinite(n) || n < 1 || n > 100) fail(400, '单个文件大小上限请填 1–100 之间的数字（MB）');
-  return Math.round(n);
-}
+// 任务入参校验统一在 task-input.js（网页接口与智能体草稿共用）
 
 function attachmentHeaders(ext, originalName) {
   const ascii = `download.${ext || 'bin'}`;
@@ -235,14 +214,6 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
       defaultStatusId: d.defaultStatusId,
     };
   }
-  function parseMaterialAutoClose(b) {
-    if (b.closeMode !== 'auto') return null;
-    if (!b.autoCloseAt) fail(400, '请选择自动关闭时间，或改回手动关闭');
-    const d = new Date(b.autoCloseAt);
-    if (Number.isNaN(d.getTime())) fail(400, '自动关闭时间格式不正确');
-    if (d.getTime() <= Date.now() - 60000) fail(400, '自动关闭时间需要晚于现在');
-    return d.toISOString();
-  }
   function materialDefaultStatusId(taskId, type) {
     const key = materialDefaultKey(type);
     if (!key) return null;
@@ -308,11 +279,11 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
   const mailRoutes = createMailRoutes({ store, config, mailer, requireUser, appBase });
   const treeholeRoutes = createTreeholeRoutes({ store, mailer, requireUser, appBase });
   const namecheckRoutes = createNamecheckRoutes({ store, requireUser });
-  // 智能体接入（本机 /api/mcp + 状态接口）；演示实例里不提供 MCP
-  const agentRoutes = createAgentRoutes({ store, config, requireUser, version, demo });
+  // 智能体接入（本机 /api/mcp + 状态接口 + 草稿确认）；演示实例里不提供 MCP
+  const agentRoutes = createAgentRoutes({ store, config, requireUser, version, demo, mailNotice: mailRoutes.sendNotice, appBase });
 
   const handlers = {
-    ...mailRoutes,
+    ...mailRoutes.handlers,
     ...treeholeRoutes,
     ...namecheckRoutes,
     ...agentRoutes.handlers,
@@ -547,21 +518,13 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
 
     'POST /api/collect/tasks': async (ctx) => {
       const u = requireUser(ctx);
-      const b = ctx.body;
-      const title = str(b.title, 80);
-      if (!title) fail(400, '请填写任务名称');
-      const description = str(b.description, 1000);
-      const deadline = parseDeadline(b.deadline);
-      let allowTypes = parseAllowTypes(b.allowTypes ?? DEFAULT_ALLOW_TYPES);
-      if (!allowTypes.length) fail(400, '至少选择一种允许的文件类型');
-      const maxMb = b.maxMb === undefined || b.maxMb === '' ? 20 : parseMaxMb(b.maxMb);
+      const input = collectTaskInput(ctx.body || {});
       if (store.rosterCount(u.classId) === 0) fail(400, '班级名单还是空的，请先到「班级名单」导入同学名单');
 
       const taskId = store.createCollectTask({
-        classId: u.classId, title, description, deadline,
-        allowTypes: allowTypes.join(','), maxMb, createdBy: u.id,
+        classId: u.classId, ...input, createdBy: u.id,
       });
-      store.audit(u.classId, { id: u.id, name: u.displayName }, 'collect.task.create', `新建收集任务「${title}」`);
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'collect.task.create', `新建收集任务「${input.title}」`);
       const task = store.getCollectTask(u.classId, taskId);
       return { ok: true, task: { ...mapTask(task), total: store.rosterCount(u.classId), submitted: 0, fileCount: 0 } };
     },
@@ -871,21 +834,12 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
 
     'POST /api/material/tasks': async (ctx) => {
       const u = requireUser(ctx);
-      const b = ctx.body || {};
-      const type = String(b.type || 'collect');
-      if (!MATERIAL_TYPES[type]) fail(400, '任务类型只能是 收集 / 发放 / 其他');
-      const title = str(b.title, 80);
-      if (!title) fail(400, '请填写任务名称');
-      const notice = str(b.notice, 500);
-      const deadline = str(b.deadline, 60);
-      const autoCloseAt = parseMaterialAutoClose(b);
+      const input = materialTaskInput(ctx.body || {});
       if (store.rosterCount(u.classId) === 0) fail(400, '班级名单还是空的，请先到「班级名单」导入同学名单');
-      const taskId = store.createMaterialTask({
-        classId: u.classId, type, title, notice, deadline, autoCloseAt,
-      });
+      const created = createMaterialTaskFromInput(store, u.classId, input);
       store.audit(u.classId, { id: u.id, name: u.displayName }, 'material.task.create',
-        `新建纸质材料任务「${title}」（${MATERIAL_TYPES[type].label}）`);
-      return { ok: true, taskId };
+        `新建纸质材料任务「${input.title}」（${MATERIAL_TYPES[input.type].label}）` + (input.statuses.length ? `，含 ${input.statuses.length} 个自定义状态` : ''));
+      return { ok: true, taskId: created };
     },
 
     'PATCH /api/material/tasks/:id': async (ctx) => {
