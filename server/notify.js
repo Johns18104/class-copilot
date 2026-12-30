@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { mailFooterText } from './mail.js';
 
 const CHANNELS = { wechat: '微信群', email: '邮箱' };
 
@@ -67,10 +68,9 @@ export function testEmailMessage({ cls, baseUrl }) {
   ].join('\n');
 }
 
-/** 邮件正文末尾的固定落款（由执行器按原文追加，不得改写） */
+/** 邮件正文末尾的固定落款（由执行器按原文追加，不得改写；与 SMTP 通道共用统一口径） */
 export function mailFooter(cls) {
-  const who = [cls && cls.school, cls && cls.college, cls && cls.grade, cls && cls.name].filter(Boolean).join(' ') || '班级';
-  return `本邮件由「${who}」班级工作台通过 WorkBuddy AI 邮箱自动发出，请勿直接回复。`;
+  return mailFooterText(cls);
 }
 
 export function buildAgentPrompt({ job, baseUrl, root, platform = process.platform }) {

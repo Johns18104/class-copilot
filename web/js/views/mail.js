@@ -218,7 +218,7 @@ export function renderMail(el, { cls }) {
 
   const noticeChannel = h('div', { class: 'notice notice-info' });
   const subjectInput = h('input', { type: 'text', placeholder: '例如：【通知】本周五班会安排', maxlength: '120', autocomplete: 'off' });
-  const bodyInput = h('textarea', { rows: '8', maxlength: '5000', placeholder: '邮件正文（纯文本）：空一行分段，正文末尾会自动加上「本邮件由「…」班级工作台发出，请勿直接回复。」', spellcheck: 'false' });
+  const bodyInput = h('textarea', { rows: '8', maxlength: '5000', placeholder: '邮件正文（纯文本）：空一行分段，正文末尾会自动加上落款「本邮件由「…」通过 ClassCopilot邮件通知（WorkBuddy代发）发出，请勿直接回复。」', spellcheck: 'false' });
   const rcptCount = h('span', { class: 'muted' });
   const rcptBox = h('div', { class: 'rcpt-grid' });
   const noticeResult = h('div', { class: 'mail-result-box', hidden: true });
@@ -911,16 +911,15 @@ export function renderMail(el, { cls }) {
   const fSecureStart = h('input', { type: 'radio', name: 'mailSecure', value: '0' });
   const fUser = h('input', { type: 'text', placeholder: '发件邮箱完整地址，例如 12345@qq.com', maxlength: '120', autocomplete: 'off', spellcheck: 'false' });
   const fPass = h('input', { type: 'password', placeholder: 'SMTP 授权码 / 密码（QQ、163 邮箱填授权码，不是登录密码）', maxlength: '300', autocomplete: 'new-password' });
-  const fFrom = h('input', { type: 'text', placeholder: '发件人显示名，例如：专硕 4 班班委（选填）', maxlength: '40', autocomplete: 'off' });
   const fEnabled = h('input', { type: 'checkbox', checked: true });
   const saveAccBtn = h('button', { class: 'btn btn-primary', type: 'button' }, '添加发件账号');
   const cancelEditBtn = h('button', { class: 'btn btn-ghost hidden', type: 'button' }, '取消编辑');
   const accForm = h('div', { class: 'mat-form' },
     formTitle,
     h('div', { class: 'form-grid' },
-      h('div', { class: 'field' }, h('label', { text: '备注名（选填）' }), fLabel),
-      h('div', { class: 'field' }, h('label', { text: '发件人显示名（选填）' }), fFrom)
+      h('div', { class: 'field' }, h('label', { text: '备注名（选填）' }), fLabel)
     ),
+    h('div', { class: 'hint', text: '发件人显示名固定为「ClassCopilot邮件通知」（不可修改）；邮件末尾统一带「ClassCopilot邮件通知（WorkBuddy代发）」落款。' }),
     h('div', { class: 'form-grid' },
       h('div', { class: 'field' }, h('label', {}, 'SMTP 服务器', h('span', { class: 'req', text: '*' })), fHost),
       h('div', { class: 'field' }, h('label', {}, '端口', h('span', { class: 'req', text: '*' })), fPort)
@@ -958,7 +957,7 @@ export function renderMail(el, { cls }) {
   function resetAccForm() {
     editingId = null;
     fLabel.value = ''; fHost.value = ''; fPort.value = '465'; setSecure(true);
-    fUser.value = ''; fPass.value = ''; fFrom.value = ''; fEnabled.checked = true;
+    fUser.value = ''; fPass.value = ''; fEnabled.checked = true;
     fPass.placeholder = 'SMTP 授权码 / 密码（QQ、163 邮箱填授权码，不是登录密码）';
     formTitle.textContent = '添加 SMTP 发件账号';
     saveAccBtn.disabled = false;
@@ -976,7 +975,7 @@ export function renderMail(el, { cls }) {
     return h('div', { class: 'mail-acc' },
       h('div', { class: 'mail-acc-main' },
         line,
-        h('div', { class: 'mail-acc-meta', text: `${a.host}:${a.port} · ${a.secure ? 'SSL/TLS 直连' : 'STARTTLS 升级加密'}${a.fromName ? ` · 发件人显示名：${a.fromName}` : ''}` }),
+        h('div', { class: 'mail-acc-meta', text: `${a.host}:${a.port} · ${a.secure ? 'SSL/TLS 直连' : 'STARTTLS 升级加密'} · 发件人显示名：ClassCopilot邮件通知` }),
         tr ? h('div', { class: tr.ok ? 'mail-acc-result is-ok' : 'mail-acc-result is-err', text: tr.text }) : null
       ),
       h('div', { class: 'job-actions' },
@@ -1009,7 +1008,6 @@ export function renderMail(el, { cls }) {
     fUser.value = a.username || '';
     fPass.value = '';
     fPass.placeholder = '留空表示不修改授权码 / 密码';
-    fFrom.value = a.fromName || '';
     fEnabled.checked = !!a.enabled;
     formTitle.textContent = `编辑发件账号「${a.label || a.username}」`;
     saveAccBtn.textContent = '保存修改';
@@ -1073,7 +1071,7 @@ export function renderMail(el, { cls }) {
     if (!username) return toast('请填写发件邮箱完整地址', 'err');
     if (!editingId && !password.trim()) return toast('请填写 SMTP 授权码 / 密码（不是邮箱登录密码）', 'err');
     const body = {
-      label: fLabel.value.trim(), host, port, secure: secureOf(), username, password, fromName: fFrom.value.trim(), enabled: fEnabled.checked,
+      label: fLabel.value.trim(), host, port, secure: secureOf(), username, password, enabled: fEnabled.checked,
     };
     saveAccBtn.disabled = true;
     const wasEditing = editingId;

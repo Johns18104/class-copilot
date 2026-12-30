@@ -190,7 +190,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 
 ### 数据模型（M4.2 · 邮件通知）
 
-- `mail_accounts` SMTP 发件账号：`class_id`、`label`（备注名）、`host`、`port`、`secure`（1 = SSL/TLS 直连 / 0 = STARTTLS）、`username`（发件邮箱）、`password`（授权码，仅本机存库、接口永不回传）、`from_name`（显示名）、`enabled`（是否参与轮发）、`sort_no`（轮发顺序）
+- `mail_accounts` SMTP 发件账号：`class_id`、`label`（备注名）、`host`、`port`、`secure`（1 = SSL/TLS 直连 / 0 = STARTTLS）、`username`（发件邮箱）、`password`（授权码，仅本机存库、接口永不回传）、`from_name`（历史字段，已不再使用：发件人显示名统一固定为 ClassCopilot邮件通知）、`enabled`（是否参与轮发）、`sort_no`（轮发顺序）
 - `mail_sends` 发送批次：`kind`（`notice` 普通通知 / `confirm` 信息确认 / `confirm_remind` 提醒未提交 / `treehole` 树洞新留言提醒）、`channel`（`smtp` / `workbuddy`）、`subject`、`body`（正文留痕 ≤ 5000 字）、`campaign_id`、`job_id`（WorkBuddy AI 邮箱回落时对应的 `notify_jobs.id`）、`total / sent / failed / skipped`、`status`（`queued / running / done / partial / failed / cancelled`）、`error`、`created_by_name`、`created_at / finished_at`
 - `mail_send_items` 逐人结果：`send_id`、`roster_id`、`name`、`email`、`status`（`pending / sent / failed / skipped`）、`via`（`smtp` 或 `workbuddy`，加上账号备注名）、`resp`（SMTP 响应或回执说明）、`error`（失败原因 / 防重复跳过说明）、`updated_at`
 - `confirm_campaigns` 信息确认事项：`class_id`、`title`、`intro`、`deadline`（自由文本）、`headers`（JSON 表头）、`fields`（JSON 字段防呆规则，第 1 列与「学号」列强制为 null）、`creator_*`、`created_at`

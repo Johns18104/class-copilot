@@ -3,6 +3,9 @@
  * 不依赖数据库或网络，方便单测；发送编排在 mailer.js。
  */
 
+/** 所有外发邮件的发件人显示名（SMTP From 显示名；WorkBuddy AI 邮箱由平台决定，无法自定义） */
+export const MAIL_FROM_NAME = 'ClassCopilot邮件通知';
+
 export const MAIL_FIELD_TYPES = ['text', 'phone', 'idcard', 'digits', 'number', 'email', 'select'];
 export const MAIL_FIELD_TYPE_LABELS = {
   text: '不限（任意文字）',
@@ -92,7 +95,12 @@ export function validateRow(row, headers, fields) {
 
 export function mailFooterText(cls) {
   const who = [cls && cls.school, cls && cls.college, cls && cls.grade, cls && cls.name].filter(Boolean).join(' ') || '班级';
-  return `本邮件由「${who}」班级工作台发出，请勿直接回复。`;
+  return `本邮件由「${who}」通过 ${MAIL_FROM_NAME}（WorkBuddy代发）发出，请勿直接回复。`;
+}
+
+/** 不带班级信息的统一落款（树洞提醒等只发给班长通知邮箱的邮件用） */
+export function mailBrandFooterText() {
+  return `本邮件由 ${MAIL_FROM_NAME}（WorkBuddy代发）发出，请勿直接回复。`;
 }
 
 const WRAP_STYLE = "font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;max-width:640px;margin:0 auto;padding:20px;color:#1f2937;font-size:15px;line-height:1.7;";

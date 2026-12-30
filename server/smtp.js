@@ -12,6 +12,7 @@
 import net from 'node:net';
 import tls from 'node:tls';
 import crypto from 'node:crypto';
+import { MAIL_FROM_NAME } from './mail.js';
 
 const CRLF = '\r\n';
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -247,7 +248,7 @@ export class SmtpConnection {
   /** 发一封邮件；成功返回 { response }（服务器 250 的原文），失败抛错（连接会被重置或销毁） */
   async sendMail({ toAddress, subject, html }) {
     const acc = this.acc;
-    const fromName = acc.from_name ?? acc.fromName ?? '';
+    const fromName = MAIL_FROM_NAME; // 发件人显示名统一为 ClassCopilot邮件通知（忽略账号旧的自定义显示名）
     let inTransaction = false;
     try {
       await this._cmd(`MAIL FROM:<${acc.username}>`, [250]);

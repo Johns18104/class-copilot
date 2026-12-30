@@ -6,6 +6,8 @@
  * - 隐私约定：数据库不存姓名 / 学号 / IP / 设备，IP 只在内存里做 60 秒冷却。
  */
 
+import { mailBrandFooterText } from './mail.js';
+
 export const TREEHOLE_MIN_LEN = 2;
 export const TREEHOLE_MAX_LEN = 1000;
 export const TREEHOLE_COOLDOWN_MS = 60 * 1000;
@@ -98,7 +100,9 @@ export function treeholeMailHtml({ content, share, nick }) {
     + (share
       ? '🌐 该留言已同步展示到「班级墙」，展示昵称：<b>' + escHtml(nick) + '</b>（无头像、无身份信息）'
       : '🔒 该留言仅发送给你，未展示到班级墙')
-    + '</p></div>';
+    + '</p>'
+    + '<p style="color:#9ca3af;font-size:12px;margin:14px 0 0;">' + escHtml(mailBrandFooterText()) + '</p>'
+    + '</div>';
 }
 
 const PLAIN_INTRO = '匿名树洞收到一条新留言（系统未记录任何身份信息）：';

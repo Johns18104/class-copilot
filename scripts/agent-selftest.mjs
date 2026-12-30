@@ -23,7 +23,10 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureAgentKey } from '../server/agent-routes.js';
 import { hashPassword } from '../server/security.js';
-import { treeholeCare } from '../server/treehole.js';
+import { treeholeCare, treeholeMailHtml } from '../server/treehole.js';
+import { MAIL_FROM_NAME, mailFooterText, mailBrandFooterText } from '../server/mail.js';
+import { mailFooter } from '../server/notify.js';
+import { buildMessage } from '../server/smtp.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-agent-selftest-'));
@@ -312,7 +315,7 @@ try {
   allToolTexts.push(t.text);
   ok(!t.isError && t.data.class?.name === '测试1班' && t.data.rosterCount === 5, 'get_class_info 班级名与人数');
   eq(t.data.notifyEmailConfigured, false, 'get_class_info notifyEmailConfigured=false');
-  ok(t.data.class?.school === '测试大学' && t.data.version === '0.13.0', 'get_class_info 学校与版本');
+  ok(t.data.class?.school === '测试大学' && t.data.version === '0.13.1', 'get_class_info 学校与版本');
 
   t = await bridge.callTool('get_overview');
   allToolTexts.push(t.text);
@@ -677,6 +680,19 @@ try {
   ok(r.status === 200 && r.json?.send?.total === 1 && r.json?.job?.id > 0, '网页「发通知」接口回归正常（1 人，WorkBuddy 通道）', r.text.slice(0, 200));
   r = await call(admin, 'POST', '/api/mail/notices', { subject: '缺收件人', body: 'x', rosterIds: [] });
   eq(r.status, 400, '网页「发通知」缺收件人返回 400');
+  // 发件人显示名与统一落款（SMTP / WorkBuddy AI 邮箱一致）
+  {
+    const demoCls = { school: '示例大学', college: '示例学院', grade: '2026级', name: '示例1班' };
+    const foot = mailFooterText(demoCls);
+    ok(MAIL_FROM_NAME === 'ClassCopilot邮件通知', '发件人显示名固定为 ClassCopilot邮件通知', MAIL_FROM_NAME);
+    ok(foot.includes('ClassCopilot邮件通知') && foot.includes('WorkBuddy代发') && foot.includes('示例大学 示例学院 2026级 示例1班'), '统一落款含品牌名、WorkBuddy代发与班级信息', foot);
+    ok(mailFooter(demoCls) === foot, 'WorkBuddy AI 邮箱落款与 SMTP 落款完全一致', mailFooter(demoCls));
+    ok(mailBrandFooterText().includes('ClassCopilot邮件通知') && mailBrandFooterText().includes('WorkBuddy代发'), '树洞等无班级落款含品牌名与 WorkBuddy代发', mailBrandFooterText());
+    const raw = buildMessage({ fromName: MAIL_FROM_NAME, fromAddress: 'sender@example.com', toAddress: 'to@example.com', subject: '测试主题', html: '<p>hi</p>' });
+    const b64 = Buffer.from(MAIL_FROM_NAME, 'utf8').toString('base64');
+    ok(raw.includes('From: =?UTF-8?B?' + b64 + '?= <sender@example.com>'), 'SMTP 报文 From 头带 ClassCopilot邮件通知 显示名', raw.split('\r\n')[0]);
+    ok(treeholeMailHtml({ content: '测试留言', share: true, nick: '开心苹果' }).includes('WorkBuddy代发'), '树洞提醒邮件 HTML 含 WorkBuddy代发落款');
+  }
 
   // 超管确认收集任务草稿 → 真正建任务
   r = await call(admin, 'POST', `/api/agent/drafts/${collectDraftId}/confirm`, {});
@@ -1336,7 +1352,7 @@ try {
   d = await demoFetch('GET', '/?demo=1');
   ok(d.status === 200 && /Class Copilot/.test(d.text), 'DEMO_ONLY /?demo=1 返回演示首页');
   d = await demoFetch('GET', '/api/health');
-  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.13.0' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.13.0 storage=memory', d.text.slice(0, 120));
+  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.13.1' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.13.1 storage=memory', d.text.slice(0, 120));
   d = await demoFetch('GET', '/api/setup/status');
   ok(d.status === 200 && d.json?.demo === true && d.json?.initialised === true, 'DEMO_ONLY setup/status 标记 demo=true');
   ok(!fs.existsSync(demoDataDir), 'DEMO_ONLY 不创建也不读取 DATA_DIR');
