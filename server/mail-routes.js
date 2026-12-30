@@ -1,6 +1,7 @@
 /**
  * 邮件通知（M4.2）路由：发信设置（SMTP 多账号）、发通知、信息确认、汇总与记录、同学反馈页。
- * 发送通道自动选择：配了启用的 SMTP 账号 → 直连 SMTP；否则 → WorkBuddy AI 邮箱（outbox 逐人执行）。
+ * 发送通道自动选择：配了启用的 SMTP 账号 → 直连 SMTP；否则 → WorkBuddy AI 邮箱（outbox）。
+ * 投递方式（0.13.2）：普通通知与未交提醒 → 所有收件人 BCC 密送合并 1 封；信息确认 / 确认提醒 → 逐人单独一封。
  */
 import crypto from 'node:crypto';
 import { fail } from './http.js';
@@ -32,7 +33,7 @@ export function createMailRoutes({ store, config, mailer, requireUser, appBase }
     };
   }
 
-  /** 当前生效的发送通道：有启用的 SMTP 账号 → smtp；否则 → workbuddy（AI 邮箱，逐人发送） */
+  /** 当前生效的发送通道：有启用的 SMTP 账号 → smtp；否则 → workbuddy（AI 邮箱，outbox） */
   function channelFor(classId) {
     const enabled = store.listMailAccounts(classId).filter((a) => a.enabled && a.host && a.username && a.password);
     return { channel: enabled.length ? 'smtp' : 'workbuddy', smtpCount: enabled.length, accounts: enabled };
@@ -82,7 +83,7 @@ export function createMailRoutes({ store, config, mailer, requireUser, appBase }
     });
   }
 
-  /** 创建并发送一封普通邮件通知（网页「发通知」与智能体草稿确认共用）；返回 { sendId, jobId, toSendCount, skipped } */
+  /** 创建并发送一封普通邮件通知（网页「发通知」与智能体草稿确认共用）；全部收件人 BCC 合并发 1 封；返回 { sendId, jobId, toSendCount, skipped } */
   function sendNotice({ classId, actor, subject, body, rosterIds, baseUrl }) {
     const subj = str(subject, 120);
     if (!subj) fail(400, '请填写邮件主题');
@@ -118,7 +119,7 @@ export function createMailRoutes({ store, config, mailer, requireUser, appBase }
     });
     kickSend(ch.channel, sendId, toSend.length);
     store.audit(classId, { id: u.id, name: u.displayName }, 'mail.notice.send',
-      `发送邮件通知「${subj}」：${toSend.length} 人（${CHANNEL_LABEL[ch.channel]}${skippedList.length ? `，防重复跳过 ${skippedList.length} 人` : ''}）`);
+      `发送邮件通知「${subj}」：${toSend.length} 人（${CHANNEL_LABEL[ch.channel]}，BCC 合并 1 封${skippedList.length ? `，防重复跳过 ${skippedList.length} 人` : ''}）`);
     return { sendId, jobId, toSendCount: toSend.length, skipped: skippedList };
   }
 

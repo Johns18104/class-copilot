@@ -3,7 +3,7 @@ import { HttpError, fail, readJson, readBinary, parseCookies, serializeCookie, s
 import { hashPassword, verifyPassword, passwordProblem, newSessionToken, sha256Hex, signValue, verifyValue } from './security.js';
 import { parseRosterText } from './roster.js';
 import { buildZip, safeName } from './zip.js';
-import { defaultMessage, emailSubject, testEmailSubject, testEmailMessage, mailFooter, studentLink, mapNotifyJob, platformInfo } from './notify.js';
+import { defaultMessage, emailSubject, testEmailSubject, testEmailMessage, mailFooter, studentLink, mapNotifyJob, platformInfo, jobDelivery } from './notify.js';
 import { MATERIAL_COLORS, MATERIAL_TYPES, materialDefaultKey, materialRemindText } from './material.js';
 import { createMailer } from './mailer.js';
 import { createMailRoutes } from './mail-routes.js';
@@ -726,7 +726,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
         baseUrl, groupName, subject, message, targets, createdBy: u.id, createdByName: u.displayName,
       });
       const auditDetail = channel === 'email'
-        ? `发起邮箱提醒：「${task.title}」未交 ${targets.length} 人`
+        ? `发起邮箱提醒：「${task.title}」未交 ${targets.length} 人（BCC 合并 1 封）`
         : `发起微信群提醒：「${task.title}」未交 ${targets.length} 人（群：${groupName}）`;
       store.audit(u.classId, { id: u.id, name: u.displayName }, 'notify.create', auditDetail);
       const job = store.getNotifyJob(u.classId, jobId);
@@ -786,6 +786,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
           alreadyHandled: job.status !== 'queued',
           channel: job.channel,
           kind: job.kind || 'remind',
+          delivery: jobDelivery(job.kind || 'remind'),
           subject: job.subject || '',
           groupName: job.group_name,
           message: job.message,

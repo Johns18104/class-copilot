@@ -4,8 +4,9 @@ import { openJobCreated, showManualCopy } from '../notify-ui.js';
 
 /**
  * 邮件通知（M4.2）管理端：
- *   ① 发通知（逐人单独一封，SMTP 多账号轮发 / 未配 SMTP 时走 WorkBuddy AI 邮箱）
- *   ② 信息确认（粘贴表格 → 每列防呆 → 每人专属链接核对 → 汇总 / CSV / 提醒未提交）
+ *   顶部：AI 邮箱配额与发送方式说明（0.13.2）
+ *   ① 发通知（普通通知：全部收件人放 BCC 密送、合并只发 1 封；SMTP 多账号 / 未配 SMTP 时走 WorkBuddy AI 邮箱）
+ *   ② 信息确认（粘贴表格 → 每列防呆 → 每人专属链接核对 → 汇总 / CSV / 提醒未提交；含个人信息的邮件逐人一封）
  *   ③ 汇总与记录（信息确认汇总 + 发送记录 / 明细 / 补发 / 取消）
  *   ④ 发信设置（SMTP 发件账号：多账号轮发、检测、启停、排序说明）
  */
@@ -64,7 +65,7 @@ export function renderMail(el, { cls }) {
   function channelShort(m) {
     return m && m.channel === 'smtp'
       ? `直连 SMTP（${m.smtpCount} 个发件账号轮发）`
-      : 'WorkBuddy AI 邮箱（未配置 SMTP，由本机 WorkBuddy 逐人发送）';
+      : 'WorkBuddy AI 邮箱（未配置 SMTP，由本机 WorkBuddy 发送）';
   }
 
   /* =====================================================================
@@ -72,7 +73,7 @@ export function renderMail(el, { cls }) {
    * ===================================================================== */
 
   function statusLine(send) {
-    if (send.status === 'queued') return send.channel === 'smtp' ? '排队中，马上开始发送…' : '已生成通知任务，等待本机 WorkBuddy 用 AI 邮箱逐人发送…';
+    if (send.status === 'queued') return send.channel === 'smtp' ? '排队中，马上开始发送…' : '已生成通知任务，等待本机 WorkBuddy 用 AI 邮箱发送…';
     if (send.status === 'running') return `发送中… 已处理 ${send.sent + send.failed}/${send.total}`;
     if (send.status === 'done') return `全部送达：${send.sent} 封已发出${send.skipped ? `，${send.skipped} 人因 10 分钟内发过同主题邮件被自动跳过` : ''}`;
     if (send.status === 'partial') return `部分送达：${send.sent} 封已发出，${send.failed} 人未收到${send.skipped ? `，${send.skipped} 人跳过` : ''}${send.error ? `（${send.error}）` : ''}`;
@@ -203,7 +204,16 @@ export function renderMail(el, { cls }) {
   const heroPanel = h('div', { class: 'panel' },
     h('div', { class: 'hero' },
       h('div', { class: 'hero-title', text: '邮件通知' }),
-      h('div', { class: 'hero-meta', text: '直达同学邮箱：普通通知逐人单独一封（互不可见）；信息确认给每位同学一个专属链接，核对 / 修改后自动汇总，可导出 CSV、一键提醒未提交。配了 SMTP 发件账号由服务器直接发送（多账号轮发），没配则交给本机 WorkBuddy 用 AI 邮箱逐人发送。' })
+      h('div', { class: 'hero-meta', text: '直达同学邮箱：普通通知把所有收件人放 BCC 密送、合并只发 1 封（互相看不到）；信息确认给每位同学单独一封带专属链接的邮件，核对 / 修改后自动汇总，可导出 CSV、一键提醒未提交。配了 SMTP 发件账号由服务器直接发送（多账号轮发），没配则交给本机 WorkBuddy 用 AI 邮箱发送。' })
+    )
+  );
+  const quotaPanel = h('div', { class: 'panel mail-quota-panel' },
+    h('h3', { class: 'mail-sub-title', text: 'AI 邮箱配额与发送方式（先看这里）' }),
+    h('ul', { class: 'mail-quota-list' },
+      h('li', {}, h('strong', { text: 'WorkBuddy AI 邮箱平台限制：' }), '每天最多 50 封、每分钟最多 10 次请求、每小时最多 200 次请求（以 WorkBuddy 当时实际额度为准）。配了 SMTP 发件账号时由服务器直连发送，不占用 AI 邮箱配额。'),
+      h('li', {}, h('strong', { text: '只占 1 封（整批 BCC 密送，同学之间互相看不到邮箱）：' }), '普通通知（所选收件人全部放 BCC，合并 1 封）、未交提醒（只发给还没交的同学，放 BCC 合并 1 封）、测试邮件（1 封）。'),
+      h('li', {}, h('strong', { text: '逐人单独一封、每人占 1 封：' }), '信息确认、确认提醒（每封带本人专属链接，必须单独发给本人）。35 位同学 = 35 封，按每分钟 10 次约需 4 分钟，并消耗当天 35/50 封配额。'),
+      h('li', {}, h('strong', { text: '不占配额：' }), '同学点邮件里的专属链接核对并提交，是在本机网页上提交（不再发邮件），不消耗 AI 邮箱配额，也不限提交次数。')
     )
   );
   const tabsBar = h('div', { class: 'seg-tabs mail-tabs' }, visiblePanes.map((p) => {
@@ -270,8 +280,8 @@ export function renderMail(el, { cls }) {
     if (!body) return toast('请填写邮件正文', 'err');
     if (!ids.length) return toast('请先选择收件人', 'err');
     const ch = state.meta && state.meta.channel === 'smtp'
-      ? `将通过直连 SMTP（${state.meta.smtpCount} 个发件账号轮发）给 ${ids.length} 位同学逐人发送邮件（每人单独一封，互相看不到邮箱和内容）。`
-      : `当前未配置 SMTP，将生成通知任务，由本机 WorkBuddy 用 AI 邮箱给 ${ids.length} 位同学逐人发送（一人一封，约占用 ${ids.length} 条每日配额，共 50 封/天）。`;
+      ? `将通过直连 SMTP 发送 1 封 BCC 密送邮件给 ${ids.length} 位同学（收件人全部放密送，互相看不到；不占用 AI 邮箱配额）。`
+      : `当前未配置 SMTP，将生成 1 条通知任务：由本机 WorkBuddy 用 AI 邮箱把 ${ids.length} 位同学全部放 BCC 密送，只发 1 封、只占 1 封每日配额（AI 邮箱每天共 50 封）。`;
     if (!confirm(`${ch}\n\n主题：${subject}\n\n确认发送？`)) return;
     sendBtn.disabled = true; sendBtn.textContent = '提交中…';
     try {
@@ -291,7 +301,7 @@ export function renderMail(el, { cls }) {
   const noticePane = h('div', { class: 'mail-pane' },
     h('div', { class: 'panel' },
       h('h2', { text: '发通知' }),
-      h('p', { class: 'desc', text: '给选中的同学各发一封普通通知邮件：收件人只看到自己那一封，不会看到还有谁收到。同一主题 10 分钟内已经成功发过的同学会自动跳过，避免手滑重复发；被跳过的同学可在「汇总与记录」里查看。' }),
+      h('p', { class: 'desc', text: '给选中的同学发一封普通通知邮件：所有收件人放在 BCC 密送，只发 1 封（同学之间看不到邮箱，也看不到还有谁收到）。WorkBuddy AI 邮箱只占 1 封每日配额；配了 SMTP 时由服务器直连发送、不占 AI 邮箱配额。同一主题 10 分钟内已经成功发过的同学会自动跳过，避免手滑重复发；被跳过的同学可在「汇总与记录」里查看。' }),
       noticeChannel,
       h('div', { class: 'field' },
         h('label', {}, '邮件主题', h('span', { class: 'req', text: '*' })),
@@ -436,7 +446,9 @@ export function renderMail(el, { cls }) {
     if (badSelect) return toast(`「${badSelect}」选了「下拉选择」，请填写可选项（用逗号分隔）`, 'err');
     const usesSmtp = state.meta && state.meta.channel === 'smtp';
     const who = `将向 ${parsed.sendableCount} 位同学各发一封信息确认邮件（含本人专属核对链接，每人只看到自己那一行）`;
-    const how = usesSmtp ? `直连 SMTP（${state.meta.smtpCount} 个账号轮发）` : 'WorkBuddy AI 邮箱（本机 WorkBuddy 逐人发送）';
+    const how = usesSmtp
+      ? `直连 SMTP（${state.meta.smtpCount} 个账号轮发，不占 AI 邮箱配额）`
+      : `WorkBuddy AI 邮箱（本机 WorkBuddy 逐人发送，共 ${parsed.sendableCount} 封，约占 ${parsed.sendableCount} 封每日配额 / 共 50 封）`;
     if (!confirm(`${who}。\n\n确认事项：${title}\n发送通道：${how}\n\n确认创建并发送？`)) return;
     createBtn.disabled = true; createBtn.textContent = '创建中…';
     try {
@@ -468,7 +480,7 @@ export function renderMail(el, { cls }) {
   const confirmPane = h('div', { class: 'mail-pane', hidden: true },
     h('div', { class: 'panel' },
       h('h2', { text: '信息确认' }),
-      h('p', { class: 'desc', text: '把需要每位同学核对的信息（比如手机号、宿舍、身份证号、银行卡号）整理成表格粘贴进来：每位同学只会收到「表头 + 自己那一行」和一封带专属链接的邮件；同学点开链接核对，没改就直接「已确认」，改了就能看到「需修改」和改动内容。' }),
+      h('p', { class: 'desc', text: '把需要每位同学核对的信息（比如手机号、宿舍、身份证号、银行卡号）整理成表格粘贴进来：每位同学只会收到「表头 + 自己那一行」和一封带专属链接的邮件（逐人单独一封，35 位同学 = 35 封，走 AI 邮箱时占 35 封每日配额）；同学点开链接核对，没改就直接「已确认」，改了就能看到「需修改」和改动内容。同学点链接提交核对结果是在本机网页上提交，不再发邮件、不占 AI 邮箱配额。' }),
       h('div', { class: 'field' },
         h('label', {}, '确认事项标题', h('span', { class: 'req', text: '*' })),
         cTitle
@@ -698,7 +710,8 @@ export function renderMail(el, { cls }) {
     const unreplied = Math.max(0, c.total - c.ok - c.change);
     const targets = unreplied + c.change;
     if (!targets) return toast('所有同学都已确认，没有需要提醒的人', 'err');
-    if (!confirm(`给「${c.title}」里还没确认的 ${targets} 位同学发提醒邮件？\n\n其中 未回复 ${unreplied} 人、需修改 ${c.change} 人；提醒邮件沿用各自原来的专属链接，10 分钟内已提醒过的会自动跳过。`)) return;
+    const quotaNote = state.meta && state.meta.channel === 'workbuddy' ? `；走 AI 邮箱时逐人一封，共占 ${targets} 封每日配额` : '';
+    if (!confirm(`给「${c.title}」里还没确认的 ${targets} 位同学发提醒邮件？\n\n其中 未回复 ${unreplied} 人、需修改 ${c.change} 人；提醒邮件每人一封、沿用各自原来的专属链接${quotaNote}，10 分钟内已提醒过的会自动跳过。`)) return;
     btn.disabled = true; btn.textContent = '提交中…';
     try {
       const res = await api(`/api/mail/campaigns/${c.id}/remind`, { method: 'POST', body: {} });
@@ -891,7 +904,7 @@ export function renderMail(el, { cls }) {
     ),
     h('div', { class: 'panel' },
       h('h2', { text: '发送记录' }),
-      h('p', { class: 'desc', text: `最近 30 个发送批次（含普通通知、信息确认、确认提醒）。直连 SMTP 每封间隔约 2.5 秒，进度自动刷新；未收到的同学可以一键补发（同主题 10 分钟内发过的会自动跳过），AI 邮箱排队中的任务可以取消。` }),
+      h('p', { class: 'desc', text: `最近 30 个发送批次（普通通知 BCC 合并 1 封、信息确认与确认提醒逐人一封）。直连 SMTP 逐人发送时每封间隔约 2.5 秒（普通通知只发 1 封），进度自动刷新；未收到的同学可以一键补发（同主题 10 分钟内发过的会自动跳过），AI 邮箱排队中的任务可以取消。` }),
       sendsBox
     )
   );
@@ -991,7 +1004,7 @@ export function renderMail(el, { cls }) {
       mount(accList);
       accList.hidden = true;
       accEmpty.hidden = false;
-      mount(accEmpty, h('div', { class: 'empty', text: '还没有配置 SMTP 发件账号。不配也能用：发信会自动改走 WorkBuddy AI 邮箱（由本机 WorkBuddy 逐人发送）。' }));
+      mount(accEmpty, h('div', { class: 'empty', text: '还没有配置 SMTP 发件账号。不配也能用：发信会自动改走 WorkBuddy AI 邮箱（每天 50 封、每分钟 10 次；普通通知与未交提醒 BCC 合并只占 1 封，信息确认 / 确认提醒逐人一封）。' }));
       return;
     }
     accEmpty.hidden = true;
@@ -1094,7 +1107,7 @@ export function renderMail(el, { cls }) {
   const settingsPane = h('div', { class: 'mail-pane', hidden: true },
     h('div', { class: 'panel' },
       h('h2', { text: '发信设置' }),
-      h('p', { class: 'desc', text: '可以在这里配置一个或多个 SMTP 发件账号：发信时账号按列表顺序轮流作为主发账号（第 1 封用账号 1、第 2 封用账号 2…），某个账号失败会自动切到下一个重试；每个账号整批只登录一次（长连接复用），每封间隔约 2.5 秒，降低 535 登录频繁风控。一个账号都不配时，发信会自动改走 WorkBuddy AI 邮箱（由本机 WorkBuddy 逐人发送）。' }),
+      h('p', { class: 'desc', text: '可以在这里配置一个或多个 SMTP 发件账号：普通通知把所有收件人放 BCC 只发 1 封；信息确认 / 确认提醒逐人发送（多个账号按列表顺序轮流作为主发账号，某个账号失败自动切到下一个重试；每个账号整批只登录一次长连接复用，每封间隔约 2.5 秒，降低 535 登录频繁风控）。SMTP 通道不占用 AI 邮箱配额。一个账号都不配时，发信自动改走 WorkBuddy AI 邮箱（每天 50 封、每分钟 10 次、每小时 200 次；普通通知与未交提醒 BCC 合并只占 1 封，信息确认 / 确认提醒逐人一封）。' }),
       settingsChannel,
       demo ? h('div', { class: 'hint', text: '演示模式只读：发信设置不可修改，也不能检测或删除账号。' }) : null,
       accEmpty,
@@ -1108,12 +1121,12 @@ export function renderMail(el, { cls }) {
     const isSmtp = m.channel === 'smtp';
     noticeChannel.className = 'notice ' + (isSmtp ? 'notice-ok' : 'notice-info');
     noticeChannel.textContent = isSmtp
-      ? `当前通道：直连 SMTP（${m.smtpCount} 个启用的发件账号按顺序轮发，失败自动切下一个重试；整批长连接只登录一次，每封间隔约 2.5 秒）。`
-      : '当前通道：WorkBuddy AI 邮箱（还没有启用的 SMTP 发件账号）。发送时会生成通知任务，由本机 WorkBuddy 用 AI 邮箱逐人发送、每人一封，约每封占 1 条每日配额（共 50 封/天）。想由服务器直接发送，请到「发信设置」添加 SMTP 发件账号。';
+      ? `当前通道：直连 SMTP（${m.smtpCount} 个启用的发件账号按顺序轮发，失败自动切下一个重试；普通通知 BCC 合并只发 1 封，信息确认 / 确认提醒逐人发送；不占用 AI 邮箱配额）。`
+      : '当前通道：WorkBuddy AI 邮箱（还没有启用的 SMTP 发件账号）。平台限额：每天 50 封、每分钟最多 10 次、每小时最多 200 次；普通通知、未交提醒 BCC 合并只占 1 封；信息确认 / 确认提醒逐人一封（每人占 1 封）；同学点专属链接提交反馈不占配额。想由服务器直接发送，请到「发信设置」添加 SMTP 发件账号。';
     settingsChannel.className = 'notice ' + (isSmtp ? 'notice-ok' : 'notice-info');
     settingsChannel.textContent = isSmtp
-      ? `当前生效通道：直连 SMTP（${m.smtpCount} 个启用的发件账号轮发）。停用或删掉全部账号后会改用 WorkBuddy AI 邮箱。`
-      : '当前生效通道：WorkBuddy AI 邮箱（还没有启用的 SMTP 发件账号）。添加并启用一个账号后，立即改用直连 SMTP 发送。';
+      ? `当前生效通道：直连 SMTP（${m.smtpCount} 个启用的发件账号轮发），不占用 AI 邮箱配额。停用或删掉全部账号后会改用 WorkBuddy AI 邮箱。`
+      : '当前生效通道：WorkBuddy AI 邮箱（还没有启用的 SMTP 发件账号）。平台限额：每天 50 封、每分钟最多 10 次、每小时最多 200 次；普通通知与未交提醒 BCC 合并只占 1 封，信息确认 / 确认提醒逐人一封。添加并启用一个账号后，立即改用直连 SMTP 发送。';
   }
 
   async function refreshMeta() {
@@ -1159,7 +1172,7 @@ export function renderMail(el, { cls }) {
 
   const panes = { notice: noticePane, confirm: confirmPane, records: recordsPane, settings: settingsPane };
 
-  mount(el, heroPanel, tabsBar, noticePane, confirmPane, recordsPane, settingsPane);
+  mount(el, heroPanel, quotaPanel, tabsBar, noticePane, confirmPane, recordsPane, settingsPane);
 
   if (demo) switchTab('records');
   else tabBtns.notice.classList.add('active');

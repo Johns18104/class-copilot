@@ -333,7 +333,7 @@ function jobRow(job, onChanged) {
   const names = job.targets.map((t) => t.name).join('、');
   const isEmail = job.channel === 'email';
   const titleText = isEmail
-    ? (job.kind === 'test' ? `邮箱 · 测试邮件 → ${job.groupName}` : `邮箱 · 群发 ${job.targetCount} 人（BCC）`)
+    ? (job.kind === 'test' ? `邮箱 · 测试邮件 → ${job.groupName}` : `邮箱 · BCC 合并 1 封（${job.targetCount} 人）`)
     : `微信群 · 群「${job.groupName || '—'}」`;
   const whoText = isEmail && job.kind === 'test' ? `收件人：${names}` : `提醒 ${job.targetCount} 人：${names}`;
   const r = job.receipt || {};
@@ -459,9 +459,9 @@ async function openRemind(cls, task, unsubmitted, reload) {
       if (channel === 'email') {
         const miss = preview.targets.length - emailReady;
         emailNote.textContent = emailReady
-          ? `会用本机 WorkBuddy 的 AI 邮箱发一封邮件，收件人放 BCC 密送（同学之间互不可见）。${miss ? `有 ${miss} 位同学缺邮箱，已置灰；去「班级名单」补全后即可勾选。` : ''}`
+          ? `会用本机 WorkBuddy 的 AI 邮箱只发 1 封邮件：选中的未交同学全部放 BCC 密送（互相看不到），只占 1 封 AI 邮箱每日配额（共 50 封/天）。${miss ? `有 ${miss} 位同学缺邮箱，已置灰；去「班级名单」补全后即可勾选。` : ''}`
           : '名单里还没有任何同学的邮箱：请先到「班级名单」补全邮箱，再回来用邮箱提醒。';
-        desc.textContent = '确认后生成一条邮箱通知任务并唤起本机 WorkBuddy，由它用你的 WorkBuddy AI 邮箱（Agent Mail）把提醒发到同学邮箱。点「确认」这一步就是你的发送决定。';
+        desc.textContent = '确认后生成一条邮箱通知任务并唤起本机 WorkBuddy，由它用你的 WorkBuddy AI 邮箱（Agent Mail）把提醒发到未交同学邮箱（全部放 BCC 密送，只发 1 封）。点「确认」这一步就是你的发送决定。';
       } else {
         emailNote.textContent = '';
         desc.textContent = '确认后生成一条通知任务并唤起本机 WorkBuddy，由它打开你的微信电脑版，在群里真实 @ 未交同学并发送正文。点「确认」这一步就是你的发送决定。';

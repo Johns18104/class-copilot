@@ -16,6 +16,7 @@
  */
 import fs from 'node:fs';
 import net from 'node:net';
+import tls from 'node:tls';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -27,6 +28,85 @@ import { treeholeCare, treeholeMailHtml } from '../server/treehole.js';
 import { MAIL_FROM_NAME, mailFooterText, mailBrandFooterText } from '../server/mail.js';
 import { mailFooter } from '../server/notify.js';
 import { buildMessage } from '../server/smtp.js';
+
+const smtpFixture = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'testdata', 'smtp-test-cert.json'), 'utf8'));
+
+/** 本机假 SMTP 服务器（TLS，仅测试用；记录每封邮件的信封收件人与原始报文） */
+function startFakeSmtp() {
+  const received = [];
+  const server = tls.createServer({
+    key: Buffer.from(smtpFixture.keyB64, 'base64'),
+    cert: Buffer.from(smtpFixture.certB64, 'base64'),
+  }, (sock) => {
+    let buf = '';
+    let inData = false;
+    let dataLines = [];
+    let rcpts = [];
+    let mailFrom = '';
+    let authStep = 0;
+    const send = (line) => sock.write(line + '\r\n');
+    send('220 fake.smtp.local ESMTP');
+    sock.on('error', () => {});
+    sock.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let idx;
+      while ((idx = buf.indexOf('\r\n')) >= 0) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        if (inData) {
+          if (line === '.') {
+            inData = false;
+            received.push({ mailFrom, rcpts: rcpts.slice(), raw: dataLines.join('\r\n') });
+            rcpts = [];
+            dataLines = [];
+            send('250 2.0.0 OK queued');
+          } else {
+            dataLines.push(line.startsWith('..') ? line.slice(1) : line);
+          }
+          continue;
+        }
+        if (authStep === 1) { authStep = 2; send('334 UGFzc3dvcmQ6'); continue; }
+        if (authStep === 2) { authStep = 0; send('235 2.7.0 Authentication successful'); continue; }
+        const up = line.toUpperCase();
+        if (up.startsWith('EHLO') || up.startsWith('HELO')) {
+          send('250-fake.smtp.local');
+          send('250 AUTH LOGIN PLAIN');
+        } else if (up === 'AUTH LOGIN') {
+          authStep = 1;
+          send('334 VXNlcm5hbWU6');
+        } else if (up.startsWith('MAIL FROM:')) {
+          mailFrom = line;
+          send('250 2.1.0 OK');
+        } else if (up.startsWith('RCPT TO:')) {
+          const m = /<([^>]+)>/.exec(line);
+          rcpts.push(m ? m[1] : line.replace(/^RCPT TO:\s*/i, ''));
+          send('250 2.1.5 OK');
+        } else if (up === 'DATA') {
+          inData = true;
+          dataLines = [];
+          send('354 End data with <CR><LF>.<CR><LF>');
+        } else if (up === 'QUIT') {
+          send('221 Bye');
+          sock.end();
+        } else if (up === 'RSET') {
+          rcpts = [];
+          send('250 OK');
+        } else {
+          send('250 OK');
+        }
+      }
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        port: server.address().port,
+        received,
+        close: () => new Promise((res) => { try { server.close(() => res()); } catch { res(); } }),
+      });
+    });
+  });
+}
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-agent-selftest-'));
@@ -92,7 +172,7 @@ function startServer(extraEnv = {}) {
     cwd: root,
     env: {
       ...process.env, DATA_DIR: dataDir, PORT: String(port), HOST: '127.0.0.1', CC_AGENT_KEY_FILE: keyFile,
-      CC_TREEHOLE_COOLDOWN_MS: '0', CC_SMTP_INTERVAL_MS: '1', ...extraEnv,
+      CC_TREEHOLE_COOLDOWN_MS: '0', CC_SMTP_INTERVAL_MS: '1', CC_SMTP_FAILOVER_MS: '1', CC_SMTP_INSECURE_TLS: '1', ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -315,7 +395,7 @@ try {
   allToolTexts.push(t.text);
   ok(!t.isError && t.data.class?.name === '测试1班' && t.data.rosterCount === 5, 'get_class_info 班级名与人数');
   eq(t.data.notifyEmailConfigured, false, 'get_class_info notifyEmailConfigured=false');
-  ok(t.data.class?.school === '测试大学' && t.data.version === '0.13.1', 'get_class_info 学校与版本');
+  ok(t.data.class?.school === '测试大学' && t.data.version === '0.13.2', 'get_class_info 学校与版本');
 
   t = await bridge.callTool('get_overview');
   allToolTexts.push(t.text);
@@ -692,6 +772,97 @@ try {
     const b64 = Buffer.from(MAIL_FROM_NAME, 'utf8').toString('base64');
     ok(raw.includes('From: =?UTF-8?B?' + b64 + '?= <sender@example.com>'), 'SMTP 报文 From 头带 ClassCopilot邮件通知 显示名', raw.split('\r\n')[0]);
     ok(treeholeMailHtml({ content: '测试留言', share: true, nick: '开心苹果' }).includes('WorkBuddy代发'), '树洞提醒邮件 HTML 含 WorkBuddy代发落款');
+  }
+
+  // 0.13.2 投递方式：普通通知 / 未交提醒 BCC 合并 1 封；信息确认 / 确认提醒逐人一封；SMTP 实测 BCC
+  {
+    // —— WorkBuddy AI 邮箱：普通通知任务 delivery=bcc ——
+    const jobsRes = await call(admin, 'GET', '/api/notify/jobs');
+    const noticeJob = (jobsRes.json?.jobs || []).find((j) => j.id === noticeSend.jobId);
+    ok(noticeJob && noticeJob.kind === 'mail_notice' && noticeJob.delivery === 'bcc', 'AI 邮箱普通通知任务 kind=mail_notice / delivery=bcc', JSON.stringify(noticeJob && { k: noticeJob.kind, d: noticeJob.delivery }));
+    let r5 = await call(admin, 'POST', '/api/mail/notices', { subject: '多收件人通知 BCC', body: '统一通知正文，所有人收到同一封。', rosterIds: [roster[1].id, roster[2].id] });
+    ok(r5.status === 200 && r5.json?.send?.total === 2 && r5.json?.job?.delivery === 'bcc' && r5.json?.send?.channel === 'workbuddy', '多收件人普通通知只生成 1 条 BCC 任务（2 人）', r5.text.slice(0, 200));
+    let dbj = new DatabaseSync(TMP_DB);
+    const jrow = dbj.prepare('SELECT token, kind, targets, subject, message FROM notify_jobs WHERE id = ?').get(r5.json.job.id);
+    dbj.close();
+    const jtg = await call(null, 'GET', `/api/notify/job/${jrow.token}`);
+    ok(jtg.status === 200 && jtg.json?.job?.delivery === 'bcc' && jtg.json?.job?.kind === 'mail_notice' && jtg.json?.job?.targets?.length === 2 && jtg.json?.job?.targets?.some((t) => t.email === 'lisi@example.com') && jtg.json?.job?.targets?.some((t) => t.email === 'wangwu@example.com'), '执行器拉取普通通知：delivery=bcc，2 位收件人邮箱都在 targets', jtg.text.slice(0, 240));
+    ok((jtg.json?.job?.footer || '').includes('WorkBuddy代发') && jtg.json?.job?.subject === '多收件人通知 BCC', '普通通知任务带原文主题与统一落款');
+
+    // —— 收集任务未交提醒：只给未交名单中的人，BCC 合并 1 封 ——
+    const rmList = await call(admin, 'GET', `/api/collect/tasks/${collectTaskId}/remind`);
+    ok(rmList.status === 200 && rmList.json?.targets?.length === 4 && !rmList.json.targets.some((t) => t.rosterId === zhang.id), '提醒名单只含未交 4 人（不含已交的张三）', JSON.stringify((rmList.json?.targets || []).map((t) => t.name)));
+    let rRem = await call(admin, 'POST', `/api/collect/tasks/${collectTaskId}/notify`, { channel: 'email', message: '请尽快提交开题报告', targetIds: [roster[1].id, roster[2].id] });
+    ok(rRem.status === 200 && rRem.json?.job?.kind === 'remind' && rRem.json?.job?.delivery === 'bcc' && rRem.json?.job?.targets?.length === 2 && rRem.json?.job?.targets?.every((t) => t.rosterId !== zhang.id), '未交提醒邮箱任务：delivery=bcc，只含选中的未交同学（2 人）', rRem.text.slice(0, 200));
+    let rRemAll = await call(admin, 'POST', `/api/collect/tasks/${collectTaskId}/notify`, { channel: 'email', message: '请尽快提交开题报告' });
+    ok(rRemAll.status === 200 && rRemAll.json?.job?.targets?.length === 4 && !rRemAll.json?.job?.targets?.some((t) => t.rosterId === zhang.id) && rRemAll.json?.job?.delivery === 'bcc', '未交提醒不传目标时默认全部未交 4 人、delivery=bcc');
+    const rRemBad = await call(admin, 'POST', `/api/collect/tasks/${collectTaskId}/notify`, { channel: 'email', message: 'x', targetIds: [zhang.id] });
+    eq(rRemBad.status, 400, '未交提醒混入已交同学返回 400');
+
+    // —— SMTP 假服务器实测：普通通知 1 封 BCC；信息确认逐人 2 封；反馈提交不再发信 ——
+    const fakeSmtp = await startFakeSmtp();
+    try {
+      let r = await call(admin, 'POST', '/api/mail/accounts', { label: '假SMTP', host: '127.0.0.1', port: fakeSmtp.port, secure: true, username: 'sender@example.com', password: 'secret-pass', enabled: true });
+      ok(r.status === 200, '添加假 SMTP 发件账号', r.text.slice(0, 120));
+      r = await call(admin, 'POST', '/api/mail/notices', { subject: 'SMTP BCC 测试', body: 'SMTP 统一通知正文', rosterIds: [roster[1].id, roster[2].id] });
+      ok(r.status === 200 && r.json?.send?.channel === 'smtp' && r.json?.job === null, '已配 SMTP 时普通通知走直连（无 outbox 任务）', r.text.slice(0, 160));
+      const smtpSendId = r.json.send.id;
+      let st = null;
+      for (let i = 0; i < 100; i++) {
+        const rr = await call(admin, 'GET', `/api/mail/sends/${smtpSendId}`);
+        st = rr.json?.send;
+        if (st && ['done', 'partial', 'failed'].includes(st.status)) break;
+        await sleep(80);
+      }
+      ok(st && st.status === 'done' && st.sent === 2 && st.failed === 0, 'SMTP 普通通知批次完成（2 人已发）', JSON.stringify(st && { s: st.status, sent: st.sent, failed: st.failed, err: st.error }));
+      ok(fakeSmtp.received.length === 1, 'SMTP 普通通知只发出 1 封（BCC 合并）', '收到 ' + fakeSmtp.received.length + ' 封');
+      const m1 = fakeSmtp.received[0] || { rcpts: [], raw: '' };
+      ok(m1.rcpts.slice().sort().join(',') === 'lisi@example.com,wangwu@example.com', 'SMTP 信封收件人为 2 位同学的邮箱（BCC）', JSON.stringify(m1.rcpts));
+      const head1 = m1.raw.split('\r\n\r\n')[0];
+      ok(/^To: <sender@example\.com>$/m.test(head1) && !/^Bcc:/mi.test(head1) && !m1.raw.includes('lisi@example.com') && !m1.raw.includes('wangwu@example.com'), 'SMTP 报文头不泄露同学邮箱（To=发件账号自己、无 Bcc 头）', head1.slice(0, 280));
+      const html1 = Buffer.from((m1.raw.split('\r\n\r\n')[1] || '').replace(/\r\n/g, ''), 'base64').toString('utf8');
+      ok(html1.includes('SMTP 统一通知正文') && html1.includes('WorkBuddy代发') && html1.includes('ClassCopilot邮件通知'), 'SMTP 通知正文含原文与统一落款');
+
+      // 信息确认：含个人信息，逐人单独一封
+      r = await call(admin, 'POST', '/api/mail/confirm/campaigns', { title: 'SMTP 信息确认', table: '姓名\t学号\t手机号\n李四\tM2026002\t13900000002\n王五\tM2026003\t13900000003', intro: '请核对', deadline: '' });
+      ok(r.status === 200 && r.json?.send?.channel === 'smtp' && r.json?.send?.total === 2, 'SMTP 信息确认创建批次（2 人）', r.text.slice(0, 180));
+      const cSendId = r.json.send.id;
+      const cCampId = r.json.campaignId;
+      for (let i = 0; i < 100; i++) {
+        const rr = await call(admin, 'GET', `/api/mail/sends/${cSendId}`);
+        st = rr.json?.send;
+        if (st && ['done', 'partial', 'failed'].includes(st.status)) break;
+        await sleep(80);
+      }
+      ok(st && st.status === 'done' && st.sent === 2, 'SMTP 信息确认批次完成（2 人已发）', JSON.stringify(st && { s: st.status, sent: st.sent, failed: st.failed, err: st.error }));
+      const confirmMsgs = fakeSmtp.received.slice(1);
+      ok(confirmMsgs.length === 2 && confirmMsgs.every((m) => m.rcpts.length === 1), '信息确认逐人发送 2 封（每封只有 1 个收件人）', JSON.stringify(confirmMsgs.map((m) => m.rcpts)));
+      ok(confirmMsgs.some((m) => m.rcpts[0] === 'lisi@example.com') && confirmMsgs.some((m) => m.rcpts[0] === 'wangwu@example.com'), '信息确认每封只发给本人邮箱');
+      ok(confirmMsgs.every((m) => !/^Bcc:/mi.test(m.raw) && m.raw.includes('From: =?UTF-8?B?' + Buffer.from(MAIL_FROM_NAME, 'utf8').toString('base64') + '?= <sender@example.com>')), '信息确认邮件无 Bcc 头且 From 显示名固定');
+
+      // 同学点专属链接提交反馈：只写本机库，不再发邮件、不占配额（SMTP 无新邮件、notify_jobs 不增加）
+      const dbc = new DatabaseSync(TMP_DB);
+      const tokRow = dbc.prepare('SELECT token FROM confirm_recipients WHERE campaign_id = ? ORDER BY id LIMIT 1').get(cCampId);
+      const beforeJobs = dbc.prepare('SELECT COUNT(*) AS c FROM notify_jobs').get().c;
+      dbc.close();
+      const msgsBefore = fakeSmtp.received.length;
+      const fb = await call(null, 'POST', `/api/fb/${tokRow.token}`, { row: ['李四', 'M2026002', '13900000002'], comment: '' });
+      ok(fb.status === 200 && fb.json?.ok === true && fb.json?.choice === 'ok', '反馈链接提交成功（已确认）', fb.text.slice(0, 160));
+      const dbc2 = new DatabaseSync(TMP_DB);
+      const afterJobs = dbc2.prepare('SELECT COUNT(*) AS c FROM notify_jobs').get().c;
+      dbc2.close();
+      await sleep(150);
+      ok(afterJobs === beforeJobs && fakeSmtp.received.length === msgsBefore, '同学提交反馈不再发邮件、不新增通知任务（不占 AI 邮箱配额）', `jobs ${beforeJobs}->${afterJobs}, mails ${msgsBefore}->${fakeSmtp.received.length}`);
+
+      // 清理：删除假 SMTP 账号与信息确认，通道恢复 WorkBuddy AI 邮箱
+      r = await call(admin, 'GET', '/api/mail/accounts');
+      for (const a of (r.json?.accounts || [])) await call(admin, 'DELETE', `/api/mail/accounts/${a.id}`);
+      await call(admin, 'DELETE', `/api/mail/campaigns/${cCampId}`);
+      r = await call(admin, 'GET', '/api/mail/meta');
+      ok(r.json?.channel === 'workbuddy', '删除假 SMTP 账号后通道恢复 WorkBuddy AI 邮箱');
+    } finally {
+      await fakeSmtp.close();
+    }
   }
 
   // 超管确认收集任务草稿 → 真正建任务
@@ -1352,7 +1523,7 @@ try {
   d = await demoFetch('GET', '/?demo=1');
   ok(d.status === 200 && /Class Copilot/.test(d.text), 'DEMO_ONLY /?demo=1 返回演示首页');
   d = await demoFetch('GET', '/api/health');
-  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.13.1' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.13.1 storage=memory', d.text.slice(0, 120));
+  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.13.2' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.13.2 storage=memory', d.text.slice(0, 120));
   d = await demoFetch('GET', '/api/setup/status');
   ok(d.status === 200 && d.json?.demo === true && d.json?.initialised === true, 'DEMO_ONLY setup/status 标记 demo=true');
   ok(!fs.existsSync(demoDataDir), 'DEMO_ONLY 不创建也不读取 DATA_DIR');

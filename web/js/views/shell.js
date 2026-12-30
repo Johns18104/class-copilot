@@ -609,7 +609,7 @@ function renderSettings(el, { me, cls }) {
   mount(el,
     ...(owner ? [h('div', { class: 'panel' },
       h('h2', { text: '通知设置' }),
-      h('p', { class: 'desc', text: '「一键提醒未交」默认用这里的群名和「确认弹窗」里的正文，由本机 WorkBuddy 打开微信电脑版发送；在确认弹窗里把发送渠道切成「邮箱」时，改用 WorkBuddy AI 邮箱发到同学名单里的邮箱（BCC 密送）。群名必须和微信里显示的完全一致，否则 WorkBuddy 会停下来报告找不到群。' }),
+      h('p', { class: 'desc', text: '「一键提醒未交」默认用这里的群名和「确认弹窗」里的正文，由本机 WorkBuddy 打开微信电脑版发送；在确认弹窗里把发送渠道切成「邮箱」时，改用 WorkBuddy AI 邮箱发到未交同学邮箱（全部放 BCC 密送，只发 1 封、只占 1 封每日配额）。群名必须和微信里显示的完全一致，否则 WorkBuddy 会停下来报告找不到群。' }),
       h('div', { class: 'field' },
         h('label', { text: '班级微信群名称（完整群名，含人数前的名字即可；不要填「(36)」）' }),
         inGroup
@@ -621,7 +621,7 @@ function renderSettings(el, { me, cls }) {
       writable(h('div', { class: 'action-row' }, saveNotify, testMailBtn)),
       demo ? h('div', { class: 'hint', text: '演示模式只读：通知设置不可修改，也不能发送测试邮件。' }) : null,
       testMailStatus,
-      h('div', { class: 'hint', text: '「发送测试邮件」会用本机 WorkBuddy 的 AI 邮箱（WorkBuddy AI 邮箱 / Agent Mail）发到上面的通知邮箱；点击后会生成一条测试通知任务并弹出确认弹窗，按弹窗提示让本机 WorkBuddy 执行即可。提醒未交同学时，在「一键提醒未交」弹窗里把发送渠道切成「邮箱」就会逐人发到名单里的同学邮箱（BCC 密送，一封邮件）。需要直连 SMTP 发件账号（发通知、信息确认等）请到「邮件通知 → 发信设置」配置；不配置时这些邮件也会走 WorkBuddy AI 邮箱逐人发送。' })
+      h('div', { class: 'hint', text: '「发送测试邮件」会用本机 WorkBuddy 的 AI 邮箱（WorkBuddy AI 邮箱 / Agent Mail）发到上面的通知邮箱；点击后会生成一条测试通知任务并弹出确认弹窗，按弹窗提示让本机 WorkBuddy 执行即可。提醒未交同学时，在「一键提醒未交」弹窗里把发送渠道切成「邮箱」就会把未交同学全部放 BCC 密送、只发 1 封邮件。需要直连 SMTP 发件账号（发通知、信息确认等）请到「邮件通知 → 发信设置」配置；不配置时这些邮件走 WorkBuddy AI 邮箱（普通通知与未交提醒 BCC 合并 1 封，信息确认 / 确认提醒逐人一封，每天 50 封、每分钟 10 次）。' })
     )] : []),
     ...(owner && !demo ? [cloudPanel()] : []),
     h('div', { class: 'panel' },

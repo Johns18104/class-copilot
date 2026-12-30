@@ -245,15 +245,26 @@ export class SmtpConnection {
     await this._cmd(Buffer.from(this.acc.password, 'utf8').toString('base64'), [235]);
   }
 
-  /** 发一封邮件；成功返回 { response }（服务器 250 的原文），失败抛错（连接会被重置或销毁） */
-  async sendMail({ toAddress, subject, html }) {
+  /**
+   * 发一封邮件（纯 HTML 正文）。
+   * - 普通单人邮件：信封收件人就是 toAddress；
+   * - BCC 群发（传了 bccAddresses）：信封收件人只放 bccAddresses，不写进邮件头；toAddress 仅作为 To 头展示（通常填发件账号自己），不会真的投递给它。
+   * 成功返回 { response }，失败抛错。
+   */
+  async sendMail({ toAddress, bccAddresses = [], subject, html }) {
     const acc = this.acc;
     const fromName = MAIL_FROM_NAME; // 发件人显示名统一为 ClassCopilot邮件通知（忽略账号旧的自定义显示名）
+    const recipients = [];
+    const source = Array.isArray(bccAddresses) && bccAddresses.length ? bccAddresses : [toAddress];
+    for (const addr of source) {
+      const a = String(addr || '').trim();
+      if (a && !recipients.some((x) => x.toLowerCase() === a.toLowerCase())) recipients.push(a);
+    }
     let inTransaction = false;
     try {
       await this._cmd(`MAIL FROM:<${acc.username}>`, [250]);
       inTransaction = true;
-      await this._cmd(`RCPT TO:<${toAddress}>`, [250, 251]);
+      for (const rcpt of recipients) await this._cmd(`RCPT TO:<${rcpt}>`, [250, 251]);
       await this._cmd('DATA', [354]);
       const raw = buildMessage({ fromName, fromAddress: acc.username, toAddress, subject, html });
       const stuffed = raw.split(CRLF).map((l) => (l.startsWith('.') ? '.' + l : l)).join(CRLF);

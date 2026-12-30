@@ -27,8 +27,8 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | `server/material.js` | 纸质材料收发统计：三种任务类型的默认状态 / 默认键、颜色表、一键提醒分组文案生成 |
 | `server/smtp.js` | 零依赖 SMTP 客户端：隐式 SSL/TLS（如 465）与 STARTTLS（如 587）、AUTH PLAIN/LOGIN、MIME 邮件构造（RFC 2047 编码的显示名与主题、base64 正文）、`RCPT` 拒收识别、`verify()` 通道检测 |
 | `server/mail.js` | 邮件通知领域逻辑：粘贴表格解析（Tab / 逗号 / 全角逗号 / 两空格以上，首行表头、第一列姓名）、字段防呆规则（`text / phone / idcard / digits / number / email / select`）与 `sanitizeFields` / `validateRow`、普通通知与信息确认 / 提醒邮件模板、落款 |
-| `server/mailer.js` | SMTP 发信队列：全局串行批次、多账号轮发（第 i 封主账号 `accounts[i % n]`，失败切其余账号重试）、长连接复用、账号失效判定、逐人结果写回；`verify()` 检测发件账号 |
-| `server/mail-routes.js` | 邮件通知路由：元数据、发件账号 CRUD / 检测、发通知、信息确认解析 / 创建 / 列表 / 详情 / 汇总 / CSV / 提醒 / 删除、发送记录 / 明细 / 补发 / 取消、同学反馈页 `GET/POST /api/fb/:token` |
+| `server/mailer.js` | SMTP 发信队列：全局串行批次；普通通知（notice）全部收件人放 BCC 只发 1 封（失败按账号顺序切换重试）；信息确认 / 确认提醒逐人发送、多账号轮发（第 i 封主账号 `accounts[i % n]`，失败切其余账号重试）、长连接复用、账号失效判定、逐人结果写回；`verify()` 检测发件账号 |
+| `server/mail-routes.js` | 邮件通知路由：元数据、发件账号 CRUD / 检测、发通知（普通通知 BCC 合并 1 封）、信息确认解析 / 创建 / 列表 / 详情 / 汇总 / CSV / 提醒 / 删除、发送记录 / 明细 / 补发 / 取消、同学反馈页 `GET/POST /api/fb/:token` |
 | `server/treehole.js` | 匿名树洞领域逻辑：随机「形容词 + 水果」昵称（避开已用）、内容清洗（CRLF→LF、去控制字符、trim、截断到 1000 字）与校验（≥ 2 字）、旧版提醒邮件主题 / 灰底 HTML / 纯文本留痕及由留痕还原 HTML、时间格式 |
 | `server/treehole-routes.js` | 匿名树洞路由：投递页信息、投递（蜜罐 + 同 IP 内存冷却 + 入库 + 审计 + 邮件提醒）、班级墙、管理端列表 / 未读摘要 / CSV / 状态与备注 / 删除 |
 | `server/namecheck.js` | 名单核查领域逻辑：文本抽名（顿号/逗号/空白分隔，姓名后吸附学号）、姓名模糊匹配、重名/名单外判定、增量比对 `applyPresent`、点选切换、名单替换保留规则、自动关闭/重开/清除、结果与催办文案、WorkBuddy 识图提示词、导出表格匹配 `buildExportAOA` |
@@ -197,6 +197,7 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 - `confirm_recipients` 确认收件人：`campaign_id`、`roster_id`、`name`、`student_no`、`email`、`orig_row`（JSON 原始一行，按列序）、`token`（随机唯一，反馈链接凭据）、`send_id`（提醒 / 补发归属批次）、`created_at`
 - `confirm_responses` 同学反馈：`PK(recipient_id)`、`campaign_id`、`result`（`ok` 已确认 / `change` 需修改）、`row`（JSON 提交值）、`changed`（JSON 改动列下标数组）、`comment`、`updated_at`（重复提交覆盖）
 - 批次 / 逐人记录的状态：`queued → running → done / partial / failed / cancelled`；防重复跳过的条目计 `skipped`，不计 `failed`；服务启动时 `recoverStalledMailSends()` 把中断在 `running` 的批次恢复为 `failed`（原因：服务重启中断），避免永远转圈
+- 投递方式（0.13.2）：`notify_jobs` 的 `mail_notice` / `remind` 与 SMTP 的 `notice` 为**整批一封 BCC**（收件人全部密送，只占 AI 邮箱 1 封配额；SMTP 只发 1 封，To 为发件账号自己）；`mail_confirm` / `mail_confirm_remind` / `mail_treehole` 与 SMTP 的对应类型为**逐人单独一封**。`/api/notify/job/:token` 返回 `delivery: 'bcc' | 'single'`；同学反馈页 `POST /api/fb/:token` 只写本机数据库，不发邮件、不占 AI 邮箱配额。
 
 ### 两条发送通道与自动切换
 

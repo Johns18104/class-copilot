@@ -1,5 +1,7 @@
 /**
  * 邮件通知（M4.2）发送编排：直连 SMTP 通道。
+ * - 普通通知（kind=notice）：所有收件人放 BCC 密送，只发 1 封（To 用发件账号自己），不一次连发几十封触发风控；
+ * - 信息确认 / 确认提醒 / 树洞提醒：逐人单独一封（每人内容不同或带本人专属链接）；
  * - 多账号轮发：按启用账号顺序轮流作为主发账号（第 i 封用 accounts[i % n]），失败自动切下一个账号重试；
  * - 长连接复用：每个账号整批只登录一次，避免频繁登录触发 535 风控；
  * - 每封间隔默认 2.5 秒（可用环境变量 CC_SMTP_INTERVAL_MS 调整）；
@@ -91,6 +93,45 @@ export function createMailer({ store, config }) {
     }
 
     const cls = store.getClass(send.class_id);
+    if (send.kind === 'notice') {
+      // 普通通知：全部收件人放 BCC，只发 1 封；失败时整批按账号顺序换下一个账号重试
+      let html;
+      try {
+        html = buildItemHtml(send, null, { cls, campaign: null, recs: [] });
+      } catch (e) {
+        for (const it of items) store.updateMailSendItem(it.id, { status: 'failed', error: `生成邮件内容失败：${e.message}` });
+        return finish('failed', `生成邮件内容失败：${e.message}`);
+      }
+      const emails = items.map((it) => String(it.email || '').trim()).filter(Boolean);
+      if (!emails.length) {
+        for (const it of items) store.updateMailSendItem(it.id, { status: 'failed', error: '没有可用的收件邮箱' });
+        return finish('failed', '没有可用的收件邮箱');
+      }
+      let sentOk = false;
+      let lastErr = '';
+      for (const acc of accounts) {
+        const name = acc.label || acc.username;
+        const conn = new SmtpConnection(acc, tlsOpts());
+        try {
+          await conn.connect();
+          const r = await conn.sendMail({ toAddress: acc.username, bccAddresses: emails, subject: send.subject, html });
+          for (const it of items) store.updateMailSendItem(it.id, { status: 'ok', via: name, resp: r.response, error: '' });
+          sentOk = true;
+          await conn.quit();
+          break;
+        } catch (e) {
+          lastErr = `${name}：${String((e && e.message) || e).slice(0, 200)}`;
+          try { conn.destroy(); } catch { /* ignore */ }
+        }
+      }
+      if (!sentOk) {
+        for (const it of items) store.updateMailSendItem(it.id, { status: 'failed', error: lastErr || '发送失败' });
+      }
+      store.recountMailSend(sendId);
+      if (sentOk) return finish('done');
+      return finish('failed', lastErr || '发送失败');
+    }
+
     let campaign = null;
     let recs = [];
     if (send.kind === 'confirm' || send.kind === 'remind') {

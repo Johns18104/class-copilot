@@ -68,6 +68,11 @@ export function testEmailMessage({ cls, baseUrl }) {
   ].join('\n');
 }
 
+/** 邮箱任务的投递方式：bcc = 整批一封（收件人全部放 BCC 密送，只占 1 封配额）；single = 逐人单独一封 */
+export function jobDelivery(kind) {
+  return kind === 'mail_notice' || kind === 'remind' ? 'bcc' : 'single';
+}
+
 /** 邮件正文末尾的固定落款（由执行器按原文追加，不得改写；与 SMTP 通道共用统一口径） */
 export function mailFooter(cls) {
   return mailFooterText(cls);
@@ -104,6 +109,7 @@ export function mapNotifyJob(row, { includePrompt, baseUrl, root } = {}) {
     channel: row.channel,
     channelLabel: CHANNELS[row.channel] || row.channel,
     kind: row.kind || 'remind',
+    delivery: jobDelivery(row.kind || 'remind'),
     subject: row.subject || '',
     status: row.status,
     groupName: row.group_name,

@@ -1164,3 +1164,9 @@ select.fb-input { padding: 10px 12px; width: 100%; }
 .cloud-check input { margin-top: 4px; flex: none; }
 .cloud-steps { margin: 6px 0 12px; padding-left: 20px; font-size: 13px; line-height: 1.8; color: var(--muted, #6b7489); }
 .ok-note { background: #e7f6ee; color: #18794e; border-radius: 10px; padding: 8px 10px; font-size: 13px; }
+
+/* ===================== 邮件通知 · AI 邮箱配额说明（0.13.2） ===================== */
+.mail-quota-panel { border-left: 3px solid var(--brand, #2563eb); }
+.mail-quota-list { margin: 6px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.85; color: var(--muted, #6b7489); }
+.mail-quota-list li { margin-bottom: 2px; }
+.mail-quota-list strong { color: var(--text, #1f2937); font-weight: 600; }
