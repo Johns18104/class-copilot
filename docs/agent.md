@@ -2,7 +2,7 @@
 
 把 Class Copilot 的班级数据以 **MCP 工具** 的形式交给**本机** WorkBuddy（或任意支持 MCP 的客户端）：你在 WorkBuddy 里用一句话问班级事务，它调本机工具读数据来回答。**数据不出本机**，也没有任何云端依赖。
 
-> 当前版本（0.11.3）：提供 **17 个工具**——11 个只读工具 + 6 个草稿 / 文本工具。写操作（建任务、发通知、改树洞备注、名单核查录入）**不会直接执行**，只生成草稿，由真人在网页「待确认」（`#/drafts`）确认后才生效。树洞关怀分级（工具与网页共用）、识图结果入草稿（增强 C）、只读演示接口已可用；快捷检索在后续版本补齐。
+> 当前版本（0.11.4）：提供 **21 个工具**——14 个只读工具 + 7 个草稿 / 文本工具。写操作（建任务、发通知、改树洞备注、名单核查录入、表格导入名单）**不会直接执行**，只生成草稿，由真人在网页「待确认」（`#/drafts`）确认后才生效。树洞关怀分级、识图结果入草稿、只读演示接口、快捷检索（B+C）与名单表格导入干跑对比 / 可撤销均已可用。
 
 ## 一条命令接入
 
@@ -50,9 +50,9 @@ WorkBuddy ──stdio──▶ mcp/index.mjs（桥）──HTTP POST /api/mcp（
 - `/api/mcp` **只接受回环来源**（127.0.0.1 / ::1），带 `X-Forwarded-For` 等代理头一律 403；只认 `data/agent.key`，**未生成密钥、演示模式（`?demo=1`）、云端轻量版都返回 404**；限流 300 次/分钟。
 - 密钥不进日志、不进审计、不出现在任何接口返回里。
 
-## 工具清单（17 个）
+## 工具清单（21 个）
 
-### 只读工具（11）
+### 只读工具（14）
 
 | 工具 | 作用 |
 |---|---|
@@ -66,9 +66,12 @@ WorkBuddy ──stdio──▶ mcp/index.mjs（桥）──HTTP POST /api/mcp（
 | `treehole_unread` | 未读树洞（最多 50 条）+ 关怀分级提示 |
 | `namecheck_summary` | 名单核查进度、还差谁、重名待确认、名单外 |
 | `namecheck_ocr_prompts` | 名单核查识图提示词（重名时要求带学号；不返回名单） |
+| `search_students` | 快捷检索同学：`q`（姓名/学号/学号后四位/宿舍/生源地/班级方向，空格分隔多关键词 AND）、`scope?`（class/all）、`filters?`（扩展字段筛选）；返回基础字段与已启用扩展字段，**不含邮箱/手机** |
+| `lookup_roster_files` | 检索本地花名册文件索引（`data/lookup/`，年级/学院/宿舍等只读 xlsx/csv）：`q`；返回姓名/学号/班级/宿舍/生源地/来源行号，不含手机 |
+| `preview_roster_import` | 干跑对比导入班级名单（只算不写）：`mode`（incremental 增量默认 / overwrite 覆盖）、`rows`（人员对象数组，标准表头）、`newFields?`；返回新增 / 字段级变更（旧→新，邮箱手机值隐去）/ 无变化 / 异常 / 覆盖模式下将停用名单 |
 | `get_drafts` | 待确认（pending）与待超管审批（submitted）的草稿列表 |
 
-### 草稿 / 文本工具（6，不直接写业务数据）
+### 草稿 / 文本工具（7，不直接写业务数据）
 
 | 工具 | 作用 |
 |---|---|
@@ -77,6 +80,7 @@ WorkBuddy ──stdio──▶ mcp/index.mjs（桥）──HTTP POST /api/mcp（
 | `draft_mail_notice` | 建「邮件通知」草稿：`subject`、`body`、`targets?`（姓名 / 学号数组，不传 = 全班）；服务端解析收件人、确认时核对邮箱，**工具不返回邮箱** |
 | `draft_treehole_note` | 给某条树洞写内部备注 / 标记已读（read）/ 已处理（done）的草稿：`postId`、`note?`、`markStatus?` |
 | `draft_namecheck_batch` | 把识图 / 粘贴识别出的一批名字录入某次名单核查的草稿：`taskId`、`names`（字符串数组 `["张三","李四"]`、`["张三 M20250101"]`、`{name,sid}` 对象或逐行文本）；返回识别人数、新增核对 / 已核对过 / 名单外 / 待确认同名 / 录入后还差几人；**确认前不写入任务** |
+| `draft_roster_import` | 创建「表格导入班级名单」草稿（确认后才写、可撤销）：`mode`、`rows`、`newFields?`、`acceptIssues?`、`addLines?`、`changes?`、`disable?`；先复述新增 / 修改 / 异常 / 将停用人数，覆不覆盖由用户选定 |
 | `draft_urge` | 生成催交 / 提醒正文（**只返回文本，不落库、不发送**）：`kind`（collect / material）、`taskId` 或 `title`、`channel?` |
 
 ## 草稿与确认（两级确认）
@@ -134,4 +138,4 @@ WorkBuddy ──stdio──▶ mcp/index.mjs（桥）──HTTP POST /api/mcp（
 node scripts/agent-selftest.mjs
 ```
 
-使用临时 `DATA_DIR` 与临时密钥（不碰真实数据）：起服务 → 初始化虚构班级与示例任务 → 走 stdio 桥调用全部 17 个工具 → 断言输出 / 草稿 / 审计不含邮箱手机与树洞原文 → 草稿全流程（生成 / 忽略 / 班委提交 → 超管批准 / 驳回；确认后收集任务、纸质任务与自定义状态、邮件通知发送批次、树洞备注、名单核查录入批次的生效与不生效）→ 校验鉴权 / 代理头 / 演示模式 404、安装脚本合并与坏 JSON 保护、限流 429 → `DEMO_ONLY` 只读演示入口（`/` 跳 `/?demo=1`、不读不建 `DATA_DIR`、`/api/demo/openapi.json` 与 `/api/demo/tool*`、写接口 403、`/api/mcp` 404、按 IP 限流）→ `make-demo-bundle.mjs` 生成物与排除项检查。
+使用临时 `DATA_DIR` 与临时密钥（不碰真实数据）：起服务 → 初始化虚构班级与示例任务 → 走 stdio 桥调用全部 21 个工具（含 search_students / lookup_roster_files / preview_roster_import / draft_roster_import） → 断言输出 / 草稿 / 审计不含邮箱手机与树洞原文 → 草稿全流程（生成 / 忽略 / 班委提交 → 超管批准 / 驳回；确认后收集任务、纸质任务与自定义状态、邮件通知发送批次、树洞备注、名单核查录入批次的生效与不生效）→ 扩展字段 / 检索 / 表格导入干跑对比与撤销 / 本地花名册索引（344 项）→ 校验鉴权 / 代理头 / 演示模式 404、安装脚本合并与坏 JSON 保护、限流 429 → `DEMO_ONLY` 只读演示入口（`/` 跳 `/?demo=1`、不读不建 `DATA_DIR`、`/api/demo/openapi.json` 与 `/api/demo/tool*`、写接口 403、`/api/mcp` 404、按 IP 限流）→ `make-demo-bundle.mjs` 生成物与排除项检查。

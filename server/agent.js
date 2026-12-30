@@ -13,6 +13,9 @@ import { foundOf, missingOf, pendingDupNames, dupNamesIn, taskStatus, workbuddyO
 import { normalizeDraft, DRAFT_KINDS } from './drafts.js';
 import { defaultMessage } from './notify.js';
 import { treeholeCare } from './treehole.js';
+import { searchStudents } from './lookup.js';
+import { searchLookupFiles } from './lookup-files.js';
+import { buildIncoming, diffRoster, redactDiff, summarizeDiff, tableFromObjects, ROSTER_MAX_ROWS } from './roster-import.js';
 
 export class AgentError extends Error {
   constructor(message) {
@@ -122,6 +125,28 @@ export function createAgentTools({ store, config, version }) {
     if (fuzzy.length === 1) return fuzzy[0];
     if (fuzzy.length > 1) throw new AgentError(`标题「${t}」匹配到多个任务，请改用 taskId 指定`);
     return null;
+  }
+
+  /** 名单导入干跑（preview_roster_import 与 draft_roster_import 共用；不写库） */
+  function rosterImportPlan(args = {}, classId) {
+    const mode = args.mode === undefined ? 'incremental' : String(args.mode).trim();
+    if (!['incremental', 'overwrite'].includes(mode)) throw new AgentError('mode 只能是 incremental（增量）或 overwrite（覆盖）');
+    if (!Array.isArray(args.rows) || !args.rows.length) throw new AgentError('请提供 rows：人员对象数组，例如 [{"姓名":"张三","学号":"M2026001","宿舍":"1号楼201"}]');
+    if (args.rows.length > ROSTER_MAX_ROWS) throw new AgentError(`一次最多处理 ${ROSTER_MAX_ROWS} 行`);
+    const wantNewFields = Array.isArray(args.newFields) ? args.newFields : [];
+    const table = tableFromObjects(args.rows, wantNewFields);
+    const defs = store.listRosterFields(classId, { includeDisabled: true });
+    const inc = buildIncoming({ headers: table.headers, dataRows: table.dataRows, fieldDefs: defs, wantNewFields });
+    if (!inc.columns.some((c) => c.target.kind === 'fixed' && c.target.field === 'name')) {
+      throw new AgentError('rows 里缺少「姓名」列（列名请用标准表头：姓名、学号、邮箱、手机、宿舍、生源地-省、生源地-市、班级/方向 等；新列请在 newFields 里先声明 {label,type}）');
+    }
+    if (inc.unknown.length) {
+      throw new AgentError(`这些列没有识别：${inc.unknown.map((u) => u.header).join('、')}。如果是新字段，请先放进 newFields（如 [{"label":"兴趣","type":"text"}]）；不需要的列请从 rows 里去掉`);
+    }
+    const acceptIssues = Array.isArray(args.acceptIssues) ? args.acceptIssues.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+    const current = store.listRosterFull(classId, { includeInactive: true });
+    const diff = diffRoster({ current, fieldDefs: inc.fieldDefs, incoming: inc.rows, mode, acceptIssues });
+    return { mode, inc, diff, acceptIssues };
   }
 
   const tools = [
@@ -447,6 +472,80 @@ export function createAgentTools({ store, config, version }) {
       },
     },
     {
+      name: 'search_students',
+      description: '按关键词快捷检索班级同学：支持姓名、学号（或后四位）、宿舍、生源地、班级/方向、自定义字段；多个关键词用空格分隔表示同时满足（如「河南 女」「201」）。scope=all 查全部班级。只返回基础字段与已启用的扩展字段，绝不返回邮箱、手机号。用于回答「谁住 1 号楼 201」「我们班有没有河南的同学」「张三哪个宿舍」等。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          q: { type: 'string', description: '搜索关键词（空格分隔多个词，同时满足）；可与 filters 二选一或同时用' },
+          scope: { type: 'string', enum: ['class', 'all'], description: 'class 仅当前班（默认）；all 全部班级' },
+          filters: { type: 'object', additionalProperties: { type: 'string' }, description: '按扩展字段精确筛选（包含匹配），如 {"dorm":"201","province":"河南"}（可选）' },
+        },
+        required: [],
+        additionalProperties: false,
+      },
+      handler: (args = {}) => {
+        const { classId } = classCtx();
+        const q = String(args.q ?? '').trim();
+        const filters = args.filters && typeof args.filters === 'object' && !Array.isArray(args.filters) ? args.filters : {};
+        if (!q && !Object.values(filters).some((v) => String(v ?? '').trim())) throw new AgentError('请提供搜索关键词 q（或 filters）');
+        const res = searchStudents(store, { classId, scope: args.scope === 'all' ? 'all' : 'class', q, filters });
+        return {
+          query: res.query, count: res.count, returned: Math.min(res.count, 50), matches: res.matches.slice(0, 50),
+          note: '检索结果不含邮箱、手机号；邮箱/手机只用于发通知，如需发信请用 draft_mail_notice 按姓名/学号指定收件人。',
+        };
+      },
+    },
+    {
+      name: 'lookup_roster_files',
+      description: '在「本地花名册文件」索引里检索（data/lookup/ 下由管理员放入的年级/学院/宿舍等只读花名册 xlsx/csv）。当本班名单查不到、或要跨班查「XX 是哪个班 / 哪个宿舍 / 哪个地方的同学」时用。返回姓名、学号、班级、宿舍、生源地与来源文件行号；不含手机号、不写任何业务数据。没有放文件时返回提示。',
+      inputSchema: {
+        type: 'object',
+        properties: { q: { type: 'string', description: '搜索关键词（姓名 / 学号 / 班级 / 宿舍 / 生源地等，空格分隔多个词）' } },
+        required: ['q'],
+        additionalProperties: false,
+      },
+      handler: (args = {}) => {
+        classCtx();
+        const q = String(args.q ?? '').trim();
+        if (!q) throw new AgentError('请提供搜索关键词 q');
+        if (process.env.DEMO_ONLY === '1') return { query: q, count: 0, matches: [], indexed: false, hint: '演示模式下不读取本地花名册文件' };
+        const res = searchLookupFiles(config.dataDir, { q });
+        return { query: res.query, count: res.count, returned: Math.min(res.count, 50), matches: res.matches.slice(0, 50), indexed: res.indexed, hint: res.hint };
+      },
+    },
+    {
+      name: 'preview_roster_import',
+      description: '干跑对比「把一份名单表格导入班级名单」会发生的改动（只算不写：不写库、不建草稿）。请先把用户给的表格解析成 rows（对象数组，列名用标准表头：姓名、学号、邮箱、手机、宿舍、生源地-省、生源地-市、班级/方向；可选字段：性别、民族、政治面貌、导师、培养方式、备注；新列用 newFields 声明 [{label,type:"text|select|multi",options}]）。mode=incremental 增量（默认：只新增与更新本次出现的人）或 overwrite 覆盖（新表里没出现的人将停用，不物理删除）。返回新增、字段级修改（旧值→新值；邮箱/手机的值已隐去）、无变化人数、异常（学号相同姓名不同、无学号重名、格式不合法、表内重复）、覆盖模式下将停用名单及中文摘要。差异由规则引擎计算，AI 不参与算 diff。用户确认后调用 draft_roster_import 生成导入草稿，再到网页「待确认」点确认才写入。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['incremental', 'overwrite'], description: 'incremental 增量（默认）/ overwrite 覆盖' },
+          rows: { type: 'array', items: { type: 'object', additionalProperties: { type: 'string' } }, description: '人员行对象数组；键为表头（姓名/学号/宿舍…），值为文本' },
+          newFields: {
+            type: 'array',
+            items: { type: 'object', properties: { label: { type: 'string' }, type: { type: 'string', enum: ['text', 'select', 'multi'] }, options: { type: 'array', items: { type: 'string' } } }, required: ['label'], additionalProperties: false },
+            description: 'rows 里出现的新列声明（可选）',
+          },
+        },
+        required: ['rows'],
+        additionalProperties: false,
+      },
+      handler: (args = {}) => {
+        const { classId } = classCtx();
+        const { mode, inc, diff } = rosterImportPlan(args, classId);
+        const red = redactDiff(diff);
+        const cap = (arr) => arr.slice(0, 200);
+        return {
+          mode, counts: red.counts, summary: summarizeDiff(red),
+          added: cap(red.added), changed: cap(red.changed), unchanged: red.unchanged.slice(0, 50),
+          issues: cap(red.issues), missing: cap(red.missing),
+          newFields: inc.newFields.map((f) => ({ label: f.label, type: f.type })),
+          note: '这是干跑结果，还没有写入。结果不含邮箱、手机号的值；确认后请调用 draft_roster_import，并提醒用户到网页「待确认」（#/drafts）确认后才写入。',
+        };
+      },
+    },
+    {
       name: 'get_drafts',
       description: '查看智能体生成的待确认草稿列表（id、类型 kind、摘要、状态、时间）。只列 pending（待确认）与 submitted（待超管审批）的草稿；已确认/驳回/忽略的不再列出。',
       inputSchema: EMPTY_SCHEMA,
@@ -564,6 +663,29 @@ export function createAgentTools({ store, config, version }) {
         additionalProperties: false,
       },
       handler: (args = {}) => saveDraft('namecheck_batch', args),
+    },
+    {
+      name: 'draft_roster_import',
+      description: '创建「表格导入班级名单」草稿（不会立即写入名单），确认后才生效、可撤销。参数与 preview_roster_import 相同（mode + rows + newFields），可另传 acceptIssues（强制按修改处理的异常行号）、addLines（只新增这些行号，默认全部）、changes（{rosterId:{字段key:false}} 排除某些字段不更新）、disable（覆盖模式下要停用的 rosterId，默认全部未出现的人）。先用 preview_roster_import 把新增/修改/异常/将停用人数向用户复述清楚，说明「已生成导入草稿（#编号），还没写入名单，请到网页「待确认」（#/drafts）确认后才生效」。覆不覆盖必须由用户明确选定，不要替用户决定。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['incremental', 'overwrite'], description: 'incremental 增量（默认）/ overwrite 覆盖' },
+          rows: { type: 'array', items: { type: 'object', additionalProperties: { type: 'string' } }, description: '人员行对象数组；键为表头（姓名/学号/宿舍…），值为文本' },
+          newFields: {
+            type: 'array',
+            items: { type: 'object', properties: { label: { type: 'string' }, type: { type: 'string', enum: ['text', 'select', 'multi'] }, options: { type: 'array', items: { type: 'string' } } }, required: ['label'], additionalProperties: false },
+            description: 'rows 里出现的新列声明（可选）',
+          },
+          acceptIssues: { type: 'array', items: { type: 'integer' }, description: '强制按修改处理的异常行号（学号相同姓名不同；默认不处理）' },
+          addLines: { type: 'array', items: { type: 'integer' }, description: '只新增这些行号的新成员（默认全部新增）' },
+          changes: { type: 'object', additionalProperties: { type: 'object', additionalProperties: { type: 'boolean' } }, description: '逐字段勾选：{ "成员rosterId": { "字段key": false } } 表示该字段不更新（默认全部更新）' },
+          disable: { type: 'array', items: { type: 'integer' }, description: '覆盖模式下要停用的 rosterId 列表（默认 = 全部未出现在新表的人）' },
+        },
+        required: ['rows'],
+        additionalProperties: false,
+      },
+      handler: (args = {}) => saveDraft('roster_import', args),
     },
     {
       name: 'draft_urge',

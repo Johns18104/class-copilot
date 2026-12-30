@@ -6,6 +6,7 @@
 import crypto from 'node:crypto';
 import { newPublicId } from './security.js';
 import { materialDefaultStatuses, materialDefaultKey } from './material.js';
+import { BUILTIN_FIELDS } from './roster-meta.js';
 
 export function createStore(db) {
   const now = () => new Date().toISOString();
@@ -241,6 +242,138 @@ export function createStore(db) {
       return db.prepare(
         'SELECT id, student_no, name, email, phone FROM roster WHERE id = ? AND class_id = ? AND active = 1'
       ).get(rosterId, classId) || null;
+    },
+
+    /* ---------------- 名单扩展字段 / 档案 / 导入快照 ---------------- */
+    ensureRosterFields(classId) {
+      const n = Number(db.prepare('SELECT COUNT(*) AS c FROM roster_fields WHERE class_id = ?').get(classId).c);
+      if (n > 0) return;
+      const ins = db.prepare(
+        'INSERT OR IGNORE INTO roster_fields (class_id, key, label, type, options, sort, enabled, builtin, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
+      );
+      for (const f of BUILTIN_FIELDS) {
+        ins.run(classId, f.key, f.label, f.type, JSON.stringify(f.options || []), f.sort, f.enabled ? 1 : 0, 1, now());
+      }
+    },
+    listRosterFields(classId, { includeDisabled = true } = {}) {
+      store.ensureRosterFields(classId);
+      const rows = db.prepare('SELECT key, label, type, options, sort, enabled, builtin FROM roster_fields WHERE class_id = ? ORDER BY sort, id').all(classId);
+      return rows
+        .map((r) => {
+          let options = [];
+          try { options = JSON.parse(r.options || '[]'); } catch { options = []; }
+          return { key: r.key, label: r.label, type: r.type, options: Array.isArray(options) ? options : [], sort: r.sort, enabled: !!r.enabled, builtin: !!r.builtin };
+        })
+        .filter((f) => includeDisabled || f.enabled);
+    },
+    upsertRosterField(classId, { key, label, type = 'text', options = [], enabled = true, sort = 500 }) {
+      store.ensureRosterFields(classId);
+      const ex = db.prepare('SELECT * FROM roster_fields WHERE class_id = ? AND key = ?').get(classId, key);
+      if (ex) {
+        db.prepare('UPDATE roster_fields SET label = ?, type = ?, options = ?, enabled = ?, sort = ? WHERE class_id = ? AND key = ?')
+          .run(label, type, JSON.stringify(options), enabled ? 1 : 0, sort, classId, key);
+        return { created: false };
+      }
+      db.prepare('INSERT INTO roster_fields (class_id, key, label, type, options, sort, enabled, builtin, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(classId, key, label, type, JSON.stringify(options), sort, enabled ? 1 : 0, 0, now());
+      return { created: true };
+    },
+    deleteRosterField(classId, key) {
+      db.prepare('DELETE FROM roster_profile WHERE class_id = ? AND field_key = ?').run(classId, key);
+      return Number(db.prepare('DELETE FROM roster_fields WHERE class_id = ? AND key = ?').run(classId, key).changes);
+    },
+    setRosterProfileValue(classId, rosterId, key, value) {
+      const v = String(value ?? '').trim();
+      if (!v) {
+        db.prepare('DELETE FROM roster_profile WHERE roster_id = ? AND field_key = ?').run(rosterId, key);
+        return;
+      }
+      db.prepare('INSERT INTO roster_profile (class_id, roster_id, field_key, value) VALUES (?,?,?,?) ON CONFLICT(roster_id, field_key) DO UPDATE SET value = excluded.value')
+        .run(classId, rosterId, key, v);
+    },
+    /** 名单 + 扩展字段（含停用成员可选用）；fields 始终是 { key: value } 对象，空值不出现 */
+    listRosterFull(classId, { includeInactive = false } = {}) {
+      store.ensureRosterFields(classId);
+      const rows = db.prepare(
+        `SELECT id, student_no AS studentNo, name, email, phone, active, created_at AS createdAt FROM roster
+         WHERE class_id = ?${includeInactive ? '' : ' AND active = 1'} ORDER BY id`
+      ).all(classId);
+      const prof = db.prepare('SELECT roster_id AS rosterId, field_key AS key, value FROM roster_profile WHERE class_id = ?').all(classId);
+      const map = new Map(rows.map((r) => [r.id, {}]));
+      for (const p of prof) { const f = map.get(p.rosterId); if (f) f[p.key] = p.value; }
+      return rows.map((r) => ({ ...r, active: !!r.active, fields: map.get(r.id) || {} }));
+    },
+    createRosterMember(classId, { name, studentNo = '', email = '', phone = '', fields = {} }) {
+      const res = db.prepare('INSERT INTO roster (class_id, student_no, name, email, phone, active, created_at) VALUES (?,?,?,?,?,1,?)')
+        .run(classId, studentNo || '', name, email || '', phone || '', now());
+      const id = Number(res.lastInsertRowid);
+      for (const [k, v] of Object.entries(fields || {})) store.setRosterProfileValue(classId, id, k, v);
+      return id;
+    },
+    updateRosterMember(classId, rosterId, patch = {}) {
+      const cur = db.prepare('SELECT id, student_no, name, email, phone, active FROM roster WHERE id = ? AND class_id = ?').get(rosterId, classId);
+      if (!cur) return null;
+      const next = {
+        name: patch.name !== undefined ? patch.name : cur.name,
+        studentNo: patch.studentNo !== undefined ? patch.studentNo : cur.student_no,
+        email: patch.email !== undefined ? patch.email : cur.email,
+        phone: patch.phone !== undefined ? patch.phone : cur.phone,
+      };
+      db.prepare('UPDATE roster SET name = ?, student_no = ?, email = ?, phone = ? WHERE id = ? AND class_id = ?')
+        .run(next.name, next.studentNo, next.email, next.phone, rosterId, classId);
+      if (patch.fields && typeof patch.fields === 'object') {
+        for (const [k, v] of Object.entries(patch.fields)) {
+          if (typeof k === 'string' && /^[a-z][a-z0-9_]{1,30}$/.test(k)) store.setRosterProfileValue(classId, rosterId, k, v);
+        }
+      }
+      return { id: rosterId, ...next };
+    },
+    setRosterActive(classId, rosterId, active) {
+      return Number(db.prepare('UPDATE roster SET active = ? WHERE id = ? AND class_id = ?').run(active ? 1 : 0, rosterId, classId).changes);
+    },
+    /** 某位同学在各任务里的状态（同学卡片用）：未提交的收集任务、纸质材料各任务当前状态 */
+    rosterTaskStatus(classId, rosterId) {
+      const collect = db.prepare(
+        `SELECT t.id, t.title, t.status FROM collect_tasks t
+         JOIN collect_task_targets tt ON tt.task_id = t.id AND tt.roster_id = ?
+         WHERE t.class_id = ? AND NOT EXISTS (SELECT 1 FROM collect_files f WHERE f.task_id = t.id AND f.roster_id = ? AND f.active = 1)
+         ORDER BY t.id DESC`
+      ).all(rosterId, classId, rosterId);
+      const material = db.prepare(
+        `SELECT t.id, t.title, t.type, t.state, s.label AS statusLabel, s.is_done AS isDone, s.color AS color
+         FROM material_tasks t
+         JOIN material_task_roster mtr ON mtr.task_id = t.id AND mtr.roster_id = ?
+         LEFT JOIN material_marks m ON m.task_id = t.id AND m.roster_id = ?
+         LEFT JOIN material_statuses s ON s.id = m.status_id
+         WHERE t.class_id = ? ORDER BY t.id DESC`
+      ).all(rosterId, rosterId, classId).map((r) => ({ ...r, isDone: r.isDone === null || r.isDone === undefined ? null : !!r.isDone }));
+      return { collectMissing: collect.map((t) => ({ id: t.id, title: t.title })), material };
+    },
+    saveRosterImport({ classId, mode, counts, snapshot, actor }) {
+      const res = db.prepare('INSERT INTO roster_imports (class_id, mode, counts, snapshot, created_by, created_by_name, created_at) VALUES (?,?,?,?,?,?,?)')
+        .run(classId, mode, JSON.stringify(counts || {}), JSON.stringify(snapshot || {}), actor?.id ?? null, actor?.name ?? null, now());
+      return Number(res.lastInsertRowid);
+    },
+    listRosterImports(classId, limit = 20) {
+      return db.prepare('SELECT id, mode, counts, created_by_name AS actorName, created_at AS createdAt, undone_at AS undoneAt FROM roster_imports WHERE class_id = ? ORDER BY id DESC LIMIT ?')
+        .all(classId, Number(limit))
+        .map((r) => {
+          let counts = {};
+          try { counts = JSON.parse(r.counts || '{}'); } catch { counts = {}; }
+          return { id: r.id, mode: r.mode, counts, actorName: r.actorName || '', createdAt: r.createdAt, undone: !!r.undoneAt };
+        });
+    },
+    getRosterImport(classId, id) {
+      const r = db.prepare('SELECT id, mode, counts, snapshot, created_by_name AS actorName, created_at AS createdAt, undone_at AS undoneAt FROM roster_imports WHERE id = ? AND class_id = ?').get(id, classId);
+      if (!r) return null;
+      let counts = {};
+      let snapshot = {};
+      try { counts = JSON.parse(r.counts || '{}'); } catch { counts = {}; }
+      try { snapshot = JSON.parse(r.snapshot || '{}'); } catch { snapshot = {}; }
+      return { ...r, counts, snapshot, undone: !!r.undoneAt };
+    },
+    markRosterImportUndone(classId, id) {
+      db.prepare('UPDATE roster_imports SET undone_at = ? WHERE id = ? AND class_id = ?').run(now(), id, classId);
     },
 
     /* ---------------- 文档在线收集：任务 ---------------- */

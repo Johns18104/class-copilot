@@ -300,7 +300,7 @@ try {
 
   m = await bridge.send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   const toolNames = (m.result?.tools || []).map((t) => t.name).sort();
-  eq(toolNames.length, 17, 'tools/list 返回 17 个工具');
+  eq(toolNames.length, 21, 'tools/list 返回 21 个工具');
   for (const n of ['get_class_info', 'get_overview', 'list_tasks', 'collect_progress', 'material_progress', 'mail_summary', 'who_missing', 'treehole_unread', 'namecheck_summary', 'namecheck_ocr_prompts', 'get_drafts', 'draft_collect_task', 'draft_material_task', 'draft_mail_notice', 'draft_treehole_note', 'draft_namecheck_batch', 'draft_urge']) {
     ok(toolNames.includes(n), '工具存在：' + n);
   }
@@ -311,7 +311,7 @@ try {
   allToolTexts.push(t.text);
   ok(!t.isError && t.data.class?.name === '测试1班' && t.data.rosterCount === 5, 'get_class_info 班级名与人数');
   eq(t.data.notifyEmailConfigured, false, 'get_class_info notifyEmailConfigured=false');
-  ok(t.data.class?.school === '测试大学' && t.data.version === '0.11.3', 'get_class_info 学校与版本');
+  ok(t.data.class?.school === '测试大学' && t.data.version === '0.11.4', 'get_class_info 学校与版本');
 
   t = await bridge.callTool('get_overview');
   allToolTexts.push(t.text);
@@ -561,7 +561,7 @@ try {
   ok(!joined.includes(agentKey), '所有工具输出不含本机 key');
 
   r = await call(admin, 'GET', '/api/agent/status');
-  ok(r.status === 200 && r.json?.enabled === true && r.json?.local === true && r.json?.toolCount === 17, 'agent/status 已启用且 17 个工具');
+  ok(r.status === 200 && r.json?.enabled === true && r.json?.local === true && r.json?.toolCount === 21, 'agent/status 已启用且 21 个工具');
   ok(r.json?.pendingDrafts === 5 && r.json?.pendingApprovals === 0, 'agent/status pendingDrafts=5 pendingApprovals=0', JSON.stringify(r.json));
   ok(!r.text.includes(agentKey), 'agent/status 响应不含密钥');
 
@@ -742,6 +742,186 @@ try {
   ok(!/example\.com/.test(draftAuditText) && !/139000000/.test(draftAuditText), '草稿审计不含邮箱手机');
   ok(!draftAuditText.includes(agentKey), '草稿审计不含本机 key');
 
+  /* ===================== G. 增强 D：扩展字段 / 检索 / 表格导入对比与撤销 / 本地花名册 ===================== */
+  {
+    let rr = await call(admin, 'GET', '/api/roster');
+    ok(rr.status === 200 && Array.isArray(rr.json.fields) && rr.json.fields.length === 10, '名单接口返回 10 个内置字段定义', rr.text.slice(0, 120));
+    const fmap = new Map(rr.json.fields.map((f) => [f.key, f]));
+    ok(fmap.get('dorm')?.enabled === true && fmap.get('gender')?.enabled === false && fmap.get('dorm')?.builtin === true, '内置字段默认启用宿舍/生源地/方向，性别等默认关闭');
+    ok(Array.isArray(rr.json.roster) && rr.json.roster.every((m) => typeof m.fields === 'object'), '名单每人都带 fields 对象');
+    const byNo = new Map(rr.json.roster.map((m) => [m.studentNo, m]));
+
+    // 单人编辑扩展字段（含未启用的内置字段值）
+    rr = await call(admin, 'PATCH', `/api/roster/${byNo.get('M2026001').id}`, { fields: { dorm: '1号楼201', province: '河南', city: '郑州', track: '软件工程', gender: '男' } });
+    ok(rr.status === 200 && rr.json.member?.fields?.dorm === '1号楼201' && rr.json.member?.fields?.province === '河南', 'PATCH 单人扩展字段（张三）', rr.text.slice(0, 200));
+    await call(admin, 'PATCH', `/api/roster/${byNo.get('M2026002').id}`, { fields: { dorm: '1号楼202', province: '江苏', gender: '男' } });
+    await call(admin, 'PATCH', `/api/roster/${byNo.get('M2026003').id}`, { fields: { dorm: '1号楼201', province: '河南', gender: '女' } });
+    rr = await call(admin, 'PATCH', `/api/roster/${byNo.get('M2026004').id}`, { email: 'bad-email' });
+    eq(rr.status, 400, 'PATCH 非法邮箱 400');
+    rr = await call(admin, 'PATCH', `/api/roster/${byNo.get('M2026004').id}`, { fields: { nope: 'x' } });
+    eq(rr.status, 400, 'PATCH 未知扩展字段 400');
+    rr = await call(admin, 'PATCH', '/api/roster/99999', { name: '谁' });
+    eq(rr.status, 404, 'PATCH 不存在成员 404');
+
+    // 快捷检索（页面接口）：返回完整基础字段与扩展字段，不含邮箱/手机
+    rr = await call(admin, 'GET', '/api/lookup?q=' + encodeURIComponent('河南'));
+    ok(rr.status === 200 && rr.json.count === 2, 'lookup 河南 → 2 人', rr.text.slice(0, 160));
+    rr = await call(admin, 'GET', '/api/lookup?q=' + encodeURIComponent('河南 女'));
+    ok(rr.json.count === 1 && rr.json.matches[0].name === '王五' && rr.json.matches[0].dorm === '1号楼201', 'lookup 多关键词 AND「河南 女」→ 王五');
+    rr = await call(admin, 'GET', '/api/lookup?q=6001');
+    ok(rr.json.count === 1 && rr.json.matches[0].studentNo === 'M2026001', 'lookup 学号后四位 6001 → 张三');
+    rr = await call(admin, 'GET', '/api/lookup?q=' + encodeURIComponent('寝室 201'));
+    ok(rr.json.count === 2, 'lookup 字段别名「寝室 201」→ 2 人', String(rr.json.count));
+    rr = await call(admin, 'GET', '/api/lookup?q=' + encodeURIComponent('软件工程'));
+    ok(rr.json.count === 1 && rr.json.matches[0].name === '张三', 'lookup 自定义值（班级/方向=软件工程）');
+    rr = await call(admin, 'GET', '/api/lookup?q=' + encodeURIComponent('201') + '&dorm=' + encodeURIComponent('1号楼201') + '&province=' + encodeURIComponent('江苏'));
+    ok(rr.json.count === 0, 'lookup filters 叠加不匹配 → 0 人');
+    rr = await call(admin, 'GET', '/api/lookup?q=' + encodeURIComponent('王五'));
+    const lm = rr.json.matches[0] || {};
+    ok(rr.json.count === 1 && !('email' in lm) && !('phone' in lm) && !('phone' in (lm.fields || {})) && !('email' in (lm.fields || {})), 'lookup 结果不含邮箱/手机字段');
+    ok(!/example\.com|1390000/.test(rr.text), 'lookup 响应文本不含邮箱/手机号');
+    const detail = await call(admin, 'GET', `/api/lookup/member/${byNo.get('M2026001').id}`);
+    ok(detail.status === 200 && detail.json.member?.tasks && Array.isArray(detail.json.member.tasks.collectMissing) && detail.json.member.tasks.material.length >= 1, '同学卡片接口含字段与任务状态');
+
+    // 扩展字段设置：新建自定义 / 内置不能改名不能删 / 启停 / 删除
+    rr = await call(admin, 'POST', '/api/roster/fields', { label: '兴趣', type: 'select', options: '篮球、音乐' });
+    ok(rr.status === 200 && /^f_[a-z0-9]{6}$/.test(rr.json.key || ''), '新建自定义单选字段「兴趣」', rr.text.slice(0, 160));
+    const interestKey = rr.json.key;
+    rr = await call(admin, 'POST', '/api/roster/fields', { label: '兴趣', type: 'text' });
+    eq(rr.status, 409, '同名字段 409');
+    rr = await call(admin, 'PATCH', '/api/roster/fields/dorm', { label: '住的宿舍' });
+    eq(rr.status, 400, '内置字段不能改名 400');
+    rr = await call(admin, 'DELETE', '/api/roster/fields/dorm');
+    eq(rr.status, 400, '内置字段不能删除 400');
+    rr = await call(admin, 'PATCH', '/api/roster/fields/dorm', { enabled: false });
+    ok(rr.status === 200 && rr.json.fields.find((f) => f.key === 'dorm').enabled === false, '内置字段可停用');
+    await call(admin, 'PATCH', '/api/roster/fields/dorm', { enabled: true });
+    rr = await call(admin, 'PATCH', `/api/roster/fields/${interestKey}`, { label: '兴趣爱好' });
+    ok(rr.status === 200 && rr.json.fields.find((f) => f.key === interestKey)?.label === '兴趣爱好', '自定义字段可改名');
+    rr = await call(admin, 'DELETE', `/api/roster/fields/${interestKey}`);
+    ok(rr.status === 200 && !rr.json.fields.some((f) => f.key === interestKey), '自定义字段可删除');
+
+    // 手动新增 / 停用 / 恢复
+    rr = await call(admin, 'POST', '/api/roster', { name: '钱八', studentNo: 'M2026008', fields: { dorm: '2号楼101' } });
+    ok(rr.status === 200 && rr.json.id > 0, '手动新增成员钱八');
+    const qianId = rr.json.id;
+    rr = await call(admin, 'POST', '/api/roster', { name: '钱八', studentNo: 'M2026008' });
+    eq(rr.status, 409, '重复学号新增 409');
+    rr = await call(admin, 'POST', `/api/roster/${qianId}/disable`, {});
+    rr = await call(admin, 'GET', '/api/lookup?q=' + encodeURIComponent('钱八'));
+    ok(rr.json.count === 0, '停用后不出现在检索结果');
+    const rrAll = await call(admin, 'GET', '/api/roster');
+    ok(!rrAll.json.roster.some((m) => m.id === qianId), '停用后不出现在名单列表');
+    await call(admin, 'POST', `/api/roster/${qianId}/enable`, {});
+    rr = await call(admin, 'GET', '/api/lookup?q=' + encodeURIComponent('钱八'));
+    ok(rr.json.count === 1, '恢复后重新出现在检索结果');
+
+    // 表格导入：干跑对比（含列映射新增字段）→ 逐字段勾选写入 → 撤销
+    const tsNames = ['姓名', '学号', '宿舍', '生源地-省', '兴趣爱好'];
+    const tsRows = [
+      ['李四', 'M2026002', '1号楼203', '江苏', '篮球'],
+      ['赵六', 'M2026004', '3号楼301', '浙江', '音乐'],
+      ['孙九', 'M2026009', '4号楼401', '安徽', '篮球'],
+      ['孙九', 'M2026009', '4号楼402', '安徽', '篮球'],
+      ['钱八', 'M2026008', '', '', ''],
+      ['周十', 'M20260010', '1号楼201', '河南', ''],
+    ];
+    const importText = [tsNames.join('\t'), ...tsRows.map((r) => r.join('\t'))].join('\n');
+    rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'incremental', text: importText });
+    ok(rr.status === 200 && rr.json.unknown.some((u) => u.header === '兴趣爱好') && rr.json.diff.counts.added === 2 && rr.json.diff.counts.changed === 2, 'import/preview 自动映射并识别未知列（新增 2、变更 2）', rr.text.slice(0, 300));
+    eq(rr.json.diff.issues.filter((i) => i.type === 'dup_row').length, 1, '表内重复行识别为异常（dup_row）');
+    ok(rr.json.diff.changed.some((c) => c.name === '李四' && c.changes.some((x) => x.key === 'dorm' && x.from === '1号楼202' && x.to === '1号楼203')), '字段级变更给出旧值→新值（李四 宿舍）');
+    const beforeRoster = await call(admin, 'GET', '/api/roster');
+    ok(beforeRoster.json.roster.length === 6, '干跑不写库（名单仍 6 人）');
+    const mapPayload = [
+      { index: 0, target: { kind: 'fixed', field: 'name' } },
+      { index: 1, target: { kind: 'fixed', field: 'studentNo' } },
+      { index: 2, target: { kind: 'field', key: 'dorm' } },
+      { index: 3, target: { kind: 'field', key: 'province' } },
+      { index: 4, target: { kind: 'field', key: 'f_int001', newField: { label: '兴趣爱好', type: 'select', options: ['篮球', '音乐'] } } },
+    ];
+    rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'incremental', text: importText, mapping: mapPayload });
+    ok(rr.status === 200 && rr.json.newFields.length === 1 && rr.json.newFields[0].key === 'f_int001' && rr.json.diff.added.some((a) => a.name === '孙九' && a.fields.f_int001 === '篮球'), 'import/preview 支持映射为新字段', rr.text.slice(0, 260));
+    const liId = byNo.get('M2026002').id;
+    rr = await call(admin, 'POST', '/api/roster/import/apply', { mode: 'incremental', text: importText, mapping: mapPayload, choices: { changes: { [liId]: { dorm: false } } } });
+    ok(rr.status === 200 && rr.json.counts.added === 2 && rr.json.counts.updated === 2 && rr.json.counts.fieldsCreated === 1, 'import/apply 写入（新增 2、修改 2、新字段 1）', rr.text.slice(0, 260));
+    const applyId = rr.json.importId;
+    let after = await call(admin, 'GET', '/api/roster');
+    const li = after.json.roster.find((m) => m.id === liId);
+    ok(li.fields.dorm === '1号楼202' && li.fields.f_int001 === '篮球', '逐字段勾选生效：李四宿舍未改（仍为 1号楼202），兴趣爱好已写入');
+    const zhao = after.json.roster.find((m) => m.studentNo === 'M2026004');
+    ok(zhao.fields.dorm === '3号楼301' && zhao.fields.f_int001 === '音乐', '赵六宿舍与兴趣爱好已写入');
+    ok(after.json.roster.some((m) => m.name === '孙九' && m.fields.f_int001 === '篮球') && after.json.roster.some((m) => m.studentNo === 'M20260010'), '新增成员孙九、周十在册');
+    ok(after.json.fields.some((f) => f.key === 'f_int001' && f.label === '兴趣爱好' && f.type === 'select'), '新字段已保存为自定义单选字段');
+    rr = await call(admin, 'GET', '/api/lookup?q=' + encodeURIComponent('音乐'));
+    ok(rr.json.count === 1 && rr.json.matches[0].name === '赵六', '新字段值可被检索');
+    rr = await call(admin, 'GET', '/api/roster/imports');
+    ok(rr.json.imports.some((im) => im.id === applyId && im.mode === 'incremental' && im.counts.added === 2), '导入记录列在 /api/roster/imports');
+    // 覆盖模式：未出现的人将停用（预览不写库）
+    rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'overwrite', text: '姓名\t学号\n张三\tM2026001\n李四\tM2026002' });
+    ok(rr.status === 200 && rr.json.diff.counts.missing === 6 && rr.json.diff.counts.unchanged === 2, '覆盖模式预览：未出现 6 人将停用', rr.text.slice(0, 220));
+    // 撤销导入：恢复字段/删除新增/移除新字段
+    rr = await call(admin, 'POST', `/api/roster/imports/${applyId}/undo`, {});
+    ok(rr.status === 200 && rr.json.ok, '撤销导入成功', rr.text.slice(0, 160));
+    rr = await call(admin, 'POST', `/api/roster/imports/${applyId}/undo`, {});
+    eq(rr.status, 409, '重复撤销 409');
+    after = await call(admin, 'GET', '/api/roster');
+    const zhao2 = after.json.roster.find((m) => m.studentNo === 'M2026004');
+    ok(after.json.roster.length === 6 && !after.json.roster.some((m) => m.name === '孙九') && !zhao2.fields.dorm && !after.json.fields.some((f) => f.key === 'f_int001'), '撤销后：新增成员移除、赵六字段恢复、新字段删除');
+
+    // MCP 工具：search_students（脱敏）/ preview_roster_import / draft_roster_import / lookup_roster_files
+    let mt = await bridge.callTool('search_students', { q: '河南' });
+    allToolTexts.push(mt.text);
+    ok(!mt.isError && mt.data?.count === 2 && mt.data.matches.some((m) => m.name === '张三' && m.dorm === '1号楼201' && m.fields?.province?.value === '河南'), '工具 search_students 河南 → 2 人（带宿舍/生源地）', mt.text.slice(0, 200));
+    ok(!/example\.com|1390000|zhangsan/.test(mt.text), 'search_students 返回不含邮箱/手机');
+    mt = await bridge.callTool('search_students', {});
+    ok(mt.isError, 'search_students 空关键词报错');
+    mt = await bridge.callTool('preview_roster_import', { mode: 'incremental', rows: [{ 姓名: '李四', 学号: 'M2026002', 宿舍: '9号楼999' }, { 姓名: '新同学', 学号: 'M2026010', 宿舍: '1号楼101' }] });
+    allToolTexts.push(mt.text);
+    ok(!mt.isError && mt.data?.counts?.added === 1 && mt.data?.counts?.changed === 1 && mt.data.added[0].name === '新同学', '工具 preview_roster_import 新增 1 变更 1', mt.text.slice(0, 260));
+    ok(!/example\.com|1390000/.test(mt.text), 'preview_roster_import 结果不含邮箱/手机');
+    mt = await bridge.callTool('preview_roster_import', { rows: [{ 姓名: '假名', 学号: 'M2026001' }] });
+    ok(!mt.isError && mt.data?.issues?.[0]?.type === 'sid_name_conflict', 'preview_roster_import 识别学号相同姓名不同');
+    mt = await bridge.callTool('preview_roster_import', { rows: [{ 姓名: '新甲', 学号: 'M2026011', 爱好: '足球' }], newFields: [{ label: '爱好', type: 'text' }] });
+    ok(!mt.isError && mt.data?.counts?.added === 1 && mt.data.newFields?.[0]?.label === '爱好', 'preview_roster_import 支持 newFields 新列');
+    mt = await bridge.callTool('preview_roster_import', { rows: [{ 姓名: '新乙', 学号: 'M2026012', 神秘列: 'x' }] });
+    ok(mt.isError, 'preview_roster_import 未声明的新列报错');
+    mt = await bridge.callTool('lookup_roster_files', { q: '河南' });
+    ok(!mt.isError && mt.data?.count === 0 && /还没有花名册索引/.test(mt.data?.hint || ''), 'lookup_roster_files 未放文件时返回提示');
+    // 本地花名册文件：放入 data/lookup/ → 重建索引 → 网页接口与工具都能查（不含手机）
+    const lookupDir = path.join(dataDir, 'lookup');
+    fs.mkdirSync(lookupDir, { recursive: true });
+    fs.writeFileSync(path.join(lookupDir, '年级花名册.csv'), '姓名,学号,班级,宿舍,生源地-省,手机\n外班甲,M2027001,软件1班,5号楼101,河南,13912345678\n外班乙,M2027002,软件2班,6号楼202,江苏,13912345679\n');
+    rr = await call(admin, 'POST', '/api/lookup/rebuild', {});
+    ok(rr.status === 200 && rr.json.files === 1 && rr.json.rows === 2 && Array.isArray(rr.json.errors) && rr.json.errors.length === 0, '重建本地花名册索引（1 文件 2 行）', rr.text.slice(0, 200));
+    rr = await call(admin, 'GET', '/api/lookup/files?q=' + encodeURIComponent('河南'));
+    ok(rr.status === 200 && rr.json.count === 1 && rr.json.matches[0].name === '外班甲' && rr.json.matches[0].className === '软件1班' && rr.json.matches[0].dorm === '5号楼101', '本地花名册检索（网页接口）', rr.text.slice(0, 200));
+    ok(!/13912345678/.test(rr.text), '本地花名册索引与结果不含手机号');
+    mt = await bridge.callTool('lookup_roster_files', { q: '软件' });
+    allToolTexts.push(mt.text);
+    ok(!mt.isError && mt.data?.count === 2 && mt.data.indexed === true && !/13912345678/.test(mt.text), '工具 lookup_roster_files 按班级检索（不含手机）', mt.text.slice(0, 200));
+    rr = await call(admin, 'GET', '/api/roster');
+    ok(rr.json.lookupFiles?.fileCount === 1 && rr.json.lookupFiles.indexed?.rows === 2, '名单接口返回本地花名册索引状态');
+
+    // 草稿：draft_roster_import → 待确认列表 → admin 确认 → 生效 → 再撤销
+    mt = await bridge.callTool('draft_roster_import', { mode: 'incremental', rows: [{ 姓名: '李四', 学号: 'M2026002', 宿舍: '5号楼555' }] });
+    allToolTexts.push(mt.text);
+    ok(!mt.isError && mt.data?.summary && /新增 0 人、1 人有信息变更/.test(mt.data.summary), '工具 draft_roster_import 生成草稿摘要', mt.text.slice(0, 200));
+    const dls = await call(admin, 'GET', '/api/agent/drafts');
+    const rDraft = (dls.json.drafts || []).find((x) => x.kind === 'roster_import' && x.status === 'pending');
+    ok(!!rDraft, '待确认列表出现表格导入草稿');
+    rr = await call(admin, 'POST', `/api/agent/drafts/${rDraft.id}/confirm`, {});
+    ok(rr.status === 200 && /已按表格导入班级名单/.test(rr.json?.result?.message || ''), '确认草稿后写入名单', rr.text.slice(0, 240));
+    after = await call(admin, 'GET', '/api/roster');
+    ok(after.json.roster.find((m) => m.id === liId).fields.dorm === '5号楼555', '草稿确认生效：李四宿舍→5号楼555');
+    const latestImport = (await call(admin, 'GET', '/api/roster/imports')).json.imports.find((im) => !im.undone);
+    rr = await call(admin, 'POST', `/api/roster/imports/${latestImport.id}/undo`, {});
+    ok(rr.status === 200, '草稿写入的导入也可撤销');
+    after = await call(admin, 'GET', '/api/roster');
+    ok(after.json.roster.find((m) => m.id === liId).fields.dorm === '1号楼202', '撤销后李四宿舍恢复 1号楼202');
+  }
+
+
   /* ===================== E. 限流（300 次/分钟） ===================== */
   let hit429 = false;
   for (let i = 0; i < 330 && !hit429; i++) {
@@ -786,7 +966,7 @@ try {
   d = await demoFetch('GET', '/?demo=1');
   ok(d.status === 200 && /Class Copilot/.test(d.text), 'DEMO_ONLY /?demo=1 返回演示首页');
   d = await demoFetch('GET', '/api/health');
-  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.11.3' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.11.3 storage=memory', d.text.slice(0, 120));
+  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.11.4' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.11.4 storage=memory', d.text.slice(0, 120));
   d = await demoFetch('GET', '/api/setup/status');
   ok(d.status === 200 && d.json?.demo === true && d.json?.initialised === true, 'DEMO_ONLY setup/status 标记 demo=true');
   ok(!fs.existsSync(demoDataDir), 'DEMO_ONLY 不创建也不读取 DATA_DIR');
@@ -794,7 +974,7 @@ try {
   d = await demoFetch('GET', '/api/demo/openapi.json');
   ok(d.status === 200 && /^3\.0/.test(d.json?.openapi || ''), 'openapi.json 是 OpenAPI 3.0', d.text.slice(0, 100));
   const demoPaths = Object.keys(d.json?.paths || {});
-  ok(demoPaths.length === 12 && demoPaths.includes('/api/demo/tool/get_overview') && demoPaths.includes('/api/demo/tool/draft_preview'), 'openapi 含 12 个操作（11 只读工具 + draft_preview）', String(demoPaths.length));
+  ok(demoPaths.length === 15 && demoPaths.includes('/api/demo/tool/get_overview') && demoPaths.includes('/api/demo/tool/draft_preview'), 'openapi 含 15 个操作（14 只读工具 + draft_preview）', String(demoPaths.length));
   ok(!demoPaths.some((p) => p.includes('draft_collect_task') || p.includes('draft_namecheck_batch') || p.includes('draft_material_task')), 'openapi 不暴露任何 draft_* 写草稿工具');
   ok(Array.isArray(d.json?.servers) && d.json.servers[0]?.url === demoBase, 'openapi servers.url 指向当前演示站');
   ok(!!d.json?.paths?.['/api/demo/tool/list_tasks']?.post?.requestBody?.content?.['application/json']?.schema?.properties?.kind, 'openapi list_tasks 带参数 schema');

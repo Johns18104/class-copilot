@@ -332,3 +332,43 @@ CREATE TABLE IF NOT EXISTS agent_drafts (
   confirmed_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_agent_drafts_class_status ON agent_drafts(class_id, status);
+
+-- 名单扩展字段定义（固定四列姓名/学号/邮箱/手机仍在 roster；其余字段在这里定义，值存 roster_profile）
+CREATE TABLE IF NOT EXISTS roster_fields (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id   INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  key        TEXT NOT NULL,
+  label      TEXT NOT NULL,
+  type       TEXT NOT NULL DEFAULT 'text',      -- text | select | multi
+  options    TEXT NOT NULL DEFAULT '[]',
+  sort       INTEGER NOT NULL DEFAULT 0,
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  builtin    INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE(class_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_roster_fields_class ON roster_fields(class_id, sort, id);
+
+-- 同学扩展字段值（roster_id + field_key 一条；空值不存）
+CREATE TABLE IF NOT EXISTS roster_profile (
+  class_id  INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  roster_id INTEGER NOT NULL REFERENCES roster(id) ON DELETE CASCADE,
+  field_key TEXT NOT NULL,
+  value     TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (roster_id, field_key)
+);
+CREATE INDEX IF NOT EXISTS idx_roster_profile_class ON roster_profile(class_id, field_key);
+
+-- 表格导入记录与撤销快照（before/after 只含变更行，可一键撤销最近一次导入）
+CREATE TABLE IF NOT EXISTS roster_imports (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id        INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  mode            TEXT NOT NULL,                -- incremental | overwrite
+  counts          TEXT NOT NULL DEFAULT '{}',
+  snapshot        TEXT NOT NULL DEFAULT '{}',
+  created_by      INTEGER,
+  created_by_name TEXT,
+  created_at      TEXT NOT NULL,
+  undone_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_roster_imports_class ON roster_imports(class_id, id);

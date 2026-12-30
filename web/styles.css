@@ -1082,3 +1082,70 @@ select.fb-input { padding: 10px 12px; width: 100%; }
 @media (max-width: 720px) {
   .draft-time { margin-left: 0; width: 100%; }
 }
+
+/* ===================== 名单增强 / 全局搜索（0.11.4 增强 D） ===================== */
+.topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; position: relative; z-index: 30; }
+.topbar-left { min-width: 0; }
+.gs-host { flex: 0 1 340px; min-width: 180px; }
+.gs-wrap { position: relative; }
+.gs-input { width: 100%; box-sizing: border-box; padding: 7px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 13px; }
+.gs-input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-weak); }
+.gs-drop { position: absolute; right: 0; top: calc(100% + 6px); width: min(460px, 92vw); max-height: 60vh; overflow-y: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; z-index: 60; }
+.gs-item { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+.gs-item:hover { background: var(--hover, rgba(125, 125, 125, .12)); }
+.gs-class { margin-left: auto; font-size: 12px; color: var(--text-2); }
+.gs-empty { padding: 10px; font-size: 13px; color: var(--text-2); }
+
+.roster-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 12px; align-items: center; }
+.roster-search { flex: 1 1 260px; min-width: 200px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 13px; }
+.roster-filter { padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 13px; max-width: 180px; }
+.roster-ops { white-space: nowrap; }
+.roster-ops .btn { padding: 3px 8px; margin-right: 2px; }
+.roster-form-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.roster-form-label { flex: 0 0 96px; font-size: 13px; color: var(--text-2); }
+.roster-form-row input, .roster-form-row select { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; }
+.roster-field-list { max-height: 42vh; overflow-y: auto; margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 10px; }
+.roster-field-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.roster-field-row:last-child { border-bottom: none; }
+.roster-field-toggle { display: flex; align-items: center; gap: 8px; flex: 0 0 130px; }
+.roster-field-row .muted { flex: 1; font-size: 12px; }
+.roster-field-add { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.roster-field-add input { flex: 1 1 160px; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; }
+.roster-field-add select { padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; }
+.roster-import-modes { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; font-size: 13px; }
+.roster-import-mode { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.roster-import-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0 8px; }
+.roster-import-text { width: 100%; box-sizing: border-box; min-height: 120px; max-height: 240px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 13px; font-family: inherit; resize: vertical; }
+.roster-map-grid { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0 10px; }
+.roster-map-title { font-size: 12px; color: var(--text-2); margin-bottom: 6px; }
+.roster-map-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 13px; flex-wrap: wrap; }
+.roster-map-head { color: var(--text-2); }
+.roster-map-row select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; }
+.roster-diff-stats { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.roster-chip { display: inline-block; padding: 3px 9px; border-radius: 999px; background: var(--brand-weak, rgba(99, 102, 241, .12)); color: var(--text); font-size: 12px; margin: 2px 4px 2px 0; }
+.roster-chip.warn { background: rgba(245, 158, 11, .18); }
+.roster-diff-h { font-size: 14px; margin: 12px 0 6px; }
+.roster-diff-list { max-height: 30vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; padding: 4px 10px; margin-bottom: 8px; }
+.roster-diff-row { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; font-size: 13px; border-bottom: 1px dashed var(--line); flex-wrap: wrap; }
+.roster-diff-row:last-child { border-bottom: none; }
+.roster-diff-row.block { flex-direction: column; gap: 4px; }
+.roster-change-head { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.roster-change-opts { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-left: 4px; }
+.roster-change-item, .roster-issue-force { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
+.roster-issue-line { color: var(--text-2); font-size: 12px; }
+.roster-import-list { display: flex; flex-direction: column; gap: 6px; }
+.roster-import-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; padding: 6px 0; border-bottom: 1px dashed var(--line); flex-wrap: wrap; }
+.roster-import-item:last-child { border-bottom: none; }
+.roster-lookup-out { margin-top: 8px; max-height: 34vh; overflow-y: auto; }
+.roster-lookup-row { padding: 5px 0; font-size: 13px; border-bottom: 1px dashed var(--line); }
+.roster-card-dl { display: grid; grid-template-columns: 96px 1fr; gap: 6px 12px; margin: 10px 0 4px; font-size: 13px; }
+.roster-card-dl dt { color: var(--text-2); margin: 0; }
+.roster-card-dl dd { margin: 0; word-break: break-all; }
+.roster-card-tasks { margin: 6px 0; font-size: 13px; }
+@media (max-width: 720px) {
+  .topbar { flex-wrap: wrap; }
+  .gs-host { flex: 1 1 100%; }
+  .roster-form-row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .roster-form-label { flex: none; }
+}
+.panel .row > .muted { white-space: nowrap; }

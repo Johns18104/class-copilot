@@ -11,6 +11,7 @@ import { MATERIAL_TYPES } from './material.js';
 import { ALLOW_TYPE_LABELS, collectTaskInput, materialTaskInput, createMaterialTaskFromInput } from './task-input.js';
 import { EMAIL_RE } from './mail.js';
 import { applyNamecheckBatch, cleanCandidates, extractCandidatesFromText, previewPresent } from './namecheck.js';
+import { buildIncoming, diffRoster, summarizeDiff, applyRosterImport, tableFromObjects, ROSTER_MAX_ROWS } from './roster-import.js';
 
 export const DRAFT_KINDS = {
   collect_task: '新建收集任务',
@@ -18,6 +19,7 @@ export const DRAFT_KINDS = {
   mail_notice: '发送邮件通知',
   treehole_note: '树洞处理备注',
   namecheck_batch: '名单核查录入',
+  roster_import: '表格导入班级名单',
 };
 
 export const DRAFT_STATUS_LABELS = {
@@ -144,6 +146,37 @@ export function normalizeDraft({ kind, payload, store, classId }) {
     if (status) clean.status = status;
     return { payload: clean, summary: `树洞留言 #${postId}：${parts.join('，')}`.slice(0, 500) };
   }
+  if (kind === 'roster_import') {
+    const mode = p.mode === undefined ? 'incremental' : String(p.mode).trim();
+    if (!['incremental', 'overwrite'].includes(mode)) fail(400, 'mode 只能是 incremental（增量：只新增和更新，不停用没出现的人）或 overwrite（覆盖：未出现在新表的人停用）');
+    if (!Array.isArray(p.rows) || !p.rows.length) fail(400, '请提供 rows：人员数组，例如 [{"姓名":"张三","学号":"M2026001","宿舍":"1号楼201"}]');
+    if (p.rows.length > ROSTER_MAX_ROWS) fail(400, `一次最多导入 ${ROSTER_MAX_ROWS} 人`);
+    const wantNewFields = Array.isArray(p.newFields) ? p.newFields : [];
+    const table = tableFromObjects(p.rows, wantNewFields);
+    const defs = store.listRosterFields(classId, { includeDisabled: true });
+    const inc = buildIncoming({ headers: table.headers, dataRows: table.dataRows, fieldDefs: defs, wantNewFields });
+    if (!inc.rows.length) fail(400, 'rows 里没有识别到包含姓名的人员行');
+    const nameCol = inc.columns.find((c) => c.target.kind === 'fixed' && c.target.field === 'name');
+    if (!nameCol) fail(400, 'rows 缺少「姓名」列（列名需用标准表头：姓名、学号、邮箱、手机、宿舍、生源地-省、生源地-市、班级/方向 等；新列请在 newFields 里先声明名称与类型）');
+    if (inc.unknown.length) {
+      fail(400, `这些列没有识别：${inc.unknown.map((u) => u.header).join('、')}。如果是新字段，请放进 newFields（[{label:'名称',type:'text'}]）；不要的列可在 rows 里去掉或我会忽略`);
+    }
+    const acceptIssues = Array.isArray(p.acceptIssues) ? p.acceptIssues.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+    const choices = {};
+    const addSrc = Array.isArray(p.addLines) ? p.addLines : (Array.isArray(p.add) ? p.add : null);
+    if (addSrc) choices.add = addSrc.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    if (p.changes && typeof p.changes === 'object' && !Array.isArray(p.changes)) choices.changes = p.changes;
+    if (Array.isArray(p.disable)) choices.disable = p.disable.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    const current = store.listRosterFull(classId, { includeInactive: true });
+    const diff = diffRoster({ current, fieldDefs: inc.fieldDefs, incoming: inc.rows, mode, acceptIssues });
+    const c = diff.counts;
+    let summary = `表格导入班级名单（${mode === 'overwrite' ? '覆盖' : '增量'}）：新增 ${c.added} 人、${c.changed} 人有信息变更、${c.unchanged} 人无变化`;
+    if (mode === 'overwrite' && c.missing) summary += `、${c.missing} 人未出现在新表将停用`;
+    if (c.issues) summary += `、${c.issues} 条异常不导入`;
+    if (inc.newFields.length) summary += `、新字段 ${inc.newFields.map((f) => f.label).join('、')}`;
+    summary += '；确认后才写入名单（可撤销）';
+    return { payload: { mode, incoming: inc.rows, newFields: inc.newFields, acceptIssues, choices, preview: c }, summary: summary.slice(0, 500) };
+  }
   if (kind === 'namecheck_batch') {
     const taskId = Number(p.taskId);
     if (!Number.isInteger(taskId) || taskId <= 0) fail(400, '需要提供核对任务编号 taskId（可先用 namecheck_summary 查看）');
@@ -211,6 +244,19 @@ export function confirmDraft({ store, mailNotice, classId, draft, actor, baseUrl
     if (!n) fail(404, '这条树洞留言不存在或已被删除');
     store.audit(classId, actor, 'treehole.update', `处理树洞 #${p.postId}（来自智能体草稿 #${draft.id}）`);
     return { postId: p.postId, link: '#/treehole', message: `树洞留言 #${p.postId} 已更新` };
+  }
+  if (draft.kind === 'roster_import') {
+    const out = applyRosterImport({
+      store, classId, mode: p.mode === 'overwrite' ? 'overwrite' : 'incremental', incoming: p.incoming || [],
+      acceptIssues: p.acceptIssues || [], choices: p.choices || {}, actor,
+      fieldDefs: store.listRosterFields(classId, { includeDisabled: true }), newFields: p.newFields || [],
+    });
+    const c = out.counts;
+    let msg = `已按表格导入班级名单（${p.mode === 'overwrite' ? '覆盖' : '增量'}）：新增 ${c.added} 人、修改 ${c.updated} 人`;
+    if (c.disabled) msg += `、停用 ${c.disabled} 人`;
+    if (c.fieldsCreated) msg += `、新建字段 ${c.fieldsCreated} 个`;
+    msg += `（导入编号 #${out.importId}，可在班级名单页撤销）`;
+    return { importId: out.importId, link: '#/roster', message: msg };
   }
   if (draft.kind === 'namecheck_batch') {
     const { result, task } = applyNamecheckBatch({

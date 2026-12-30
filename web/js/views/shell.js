@@ -7,6 +7,7 @@ import { renderMail } from './mail.js';
 import { renderTreehole } from './treehole.js';
 import { renderNamecheck } from './namecheck.js';
 import { renderDrafts } from './drafts.js';
+import { renderRoster, mountGlobalSearch } from './roster.js';
 
 const TABS = [
   { id: 'overview', label: '总览' },
@@ -26,6 +27,9 @@ const ACTION_LABELS = {
   'auth.login': '登录',
   'password.change': '修改密码',
   'roster.import': '导入名单',
+  'roster.import.undo': '撤销名单导入',
+  'roster.update': '修改名单成员',
+  'roster.field.set': '调整名单字段',
   'collect.task.create': '新建收集任务',
   'collect.task.update': '修改收集任务',
   'collect.task.delete': '删除收集任务',
@@ -142,13 +146,18 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
             )
           : null,
         h('header', { class: 'topbar' },
-          h('div', { class: 'crumb', text: current.label }),
-          h('div', { class: 'topbar-class', text: classLine })
+          h('div', { class: 'topbar-left' },
+            h('div', { class: 'crumb', text: current.label }),
+            h('div', { class: 'topbar-class', text: classLine })
+          ),
+          h('div', { class: 'gs-host' })
         ),
         content
       )
     )
   );
+
+  mountGlobalSearch(root.querySelector('.gs-host'));
 
   if (tab === 'drafts') renderDrafts(content, { me });
   else if (tab === 'collect') renderCollect(content, { cls, sub });
@@ -156,7 +165,7 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
   else if (tab === 'mail') renderMail(content, { cls });
   else if (tab === 'treehole') renderTreehole(content, { cls });
   else if (tab === 'namecheck') renderNamecheck(content, { cls });
-  else if (tab === 'roster') renderRoster(content);
+  else if (tab === 'roster') renderRoster(content, { cls });
   else if (tab === 'audit') renderAudit(content);
   else if (tab === 'settings') renderSettings(content, { me, cls });
   else renderOverview(content, { me, cls });
@@ -285,81 +294,6 @@ async function renderOverview(el, { me, cls }) {
 
 function statCard(num, label) {
   return h('div', { class: 'stat' }, h('div', { class: 'stat-num', text: String(num) }), h('div', { class: 'stat-label', text: label }));
-}
-
-/* ---------------- 班级名单 ---------------- */
-async function renderRoster(el) {
-  const countEl = h('span', { class: 'muted', text: '' });
-  const listWrap = h('div', { class: 'table-wrap' });
-  const textarea = h('textarea', {
-    placeholder: '每行一人，例如：\nM2026001  张三  zhangsan@example.com  13800138000\n李四\n王五, wangwu@example.com',
-    spellcheck: 'false',
-  });
-  const msgEl = h('div', { class: 'hint', text: '' });
-  const btn = h('button', { class: 'btn btn-primary', type: 'button' }, '导入名单');
-
-  btn.addEventListener('click', async () => {
-    const text = textarea.value;
-    if (!text.trim()) { msgEl.textContent = '请先粘贴名单'; return; }
-    btn.disabled = true;
-    btn.textContent = '导入中…';
-    try {
-      const res = await api('/api/roster/import', { method: 'POST', body: { text } });
-      msgEl.textContent = `新增 ${res.added} 人，已存在跳过 ${res.skipped} 人` + (res.invalid && res.invalid.length ? `，${res.invalid.length} 行无法识别` : '') + `。当前共 ${res.total} 人。`;
-      textarea.value = '';
-      toast(`已导入 ${res.added} 人`);
-      await load();
-    } catch (e) {
-      toast(e.message || '导入失败', 'err');
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '导入名单';
-    }
-  });
-
-  async function load() {
-    try {
-      const { roster } = await api('/api/roster');
-      countEl.textContent = `共 ${roster.length} 人`;
-      if (!roster.length) {
-        mount(listWrap, h('div', { class: 'empty', text: '还没有名单。在下面的输入框粘贴同学名单，或者手动逐个加（后续版本支持）。' }));
-        return;
-      }
-      const rows = roster.map((r, i) => h('tr', {},
-        h('td', { class: 'muted', text: String(i + 1) }),
-        h('td', { text: r.studentNo || '' }),
-        h('td', { text: r.name }),
-        h('td', { text: r.email || '' }),
-        h('td', { text: r.phone || '' })
-      ));
-      mount(listWrap, h('table', {},
-        h('thead', {}, h('tr', {}, h('th', { text: '#' }), h('th', { text: '学号' }), h('th', { text: '姓名' }), h('th', { text: '邮箱' }), h('th', { text: '手机' }))),
-        h('tbody', {}, rows)
-      ));
-    } catch (e) {
-      toast(e.message || '加载失败', 'err');
-    }
-  }
-
-  mount(el,
-    h('div', { class: 'panel' },
-      h('div', { class: 'row row-between' },
-        h('div', {}, h('h2', { text: '班级名单' }), h('p', { class: 'desc', text: '所有收集、纸质材料收发统计、通知模块都共用这份名单。' })),
-        countEl
-      ),
-      listWrap
-    ),
-    ...writable(h('div', { class: 'panel' },
-      h('h2', { text: '继续导入名单' }),
-      h('div', { class: 'notice' },
-        h('p', { class: 'desc', text: '每行一人：学号 姓名 邮箱 手机（邮箱、手机、学号都可以省略）；重复的人会自动跳过。' }),
-        textarea,
-        h('div', { class: 'row row-between' }, msgEl, btn)
-      )
-    ))
-  );
-
-  await load();
 }
 
 /* ---------------- 操作日志 ---------------- */

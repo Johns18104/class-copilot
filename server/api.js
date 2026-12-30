@@ -9,6 +9,7 @@ import { createMailer } from './mailer.js';
 import { createMailRoutes } from './mail-routes.js';
 import { createTreeholeRoutes } from './treehole-routes.js';
 import { createNamecheckRoutes } from './namecheck-routes.js';
+import { createRosterRoutes } from './roster-routes.js';
 import { createAgentRoutes } from './agent-routes.js';
 import { createDemoApiHandlers } from './demo-api.js';
 import { collectTaskInput, materialTaskInput, createMaterialTaskFromInput, parseAllowTypes, parseDeadline, parseMaxMb, parseMaterialAutoClose } from './task-input.js';
@@ -280,6 +281,8 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
   const mailRoutes = createMailRoutes({ store, config, mailer, requireUser, appBase });
   const treeholeRoutes = createTreeholeRoutes({ store, mailer, requireUser, appBase });
   const namecheckRoutes = createNamecheckRoutes({ store, requireUser });
+  // 名单增强（扩展字段 / 表格导入对比 / 快捷检索 / 本地花名册索引）；演示模式不读真实 data/lookup
+  const rosterRoutes = createRosterRoutes({ store, requireUser, lookupDataDir: demo ? '' : config.dataDir });
   // 智能体接入（本机 /api/mcp + 状态接口 + 草稿确认）；演示实例里不提供 MCP
   const agentRoutes = createAgentRoutes({ store, config, requireUser, version, demo, mailNotice: mailRoutes.sendNotice, appBase });
   // 对外只读演示接口（/api/demo/openapi.json、/api/demo/tool*）：只在演示实例里挂载
@@ -289,6 +292,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
     ...mailRoutes.handlers,
     ...treeholeRoutes,
     ...namecheckRoutes,
+    ...rosterRoutes,
     ...agentRoutes.handlers,
     ...demoApiHandlers,
     'GET /api/health': async () => {
@@ -428,34 +432,6 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
           ...collect,
         },
         recentAudit: store.listAudit(u.classId, 6),
-      };
-    },
-
-    'GET /api/roster': async (ctx) => {
-      const u = requireUser(ctx);
-      return { ok: true, roster: store.listRoster(u.classId) };
-    },
-
-    'POST /api/roster/import': async (ctx) => {
-      const u = requireUser(ctx);
-      const text = typeof ctx.body.text === 'string' ? ctx.body.text : '';
-      if (!text.trim()) fail(400, '请先粘贴名单');
-      const parsed = parseRosterText(text);
-      if (!parsed.rows.length) fail(400, '没有识别到可导入的名单行，每行写「学号 姓名 邮箱 手机」或「姓名」');
-      if (parsed.rows.length > 500) fail(400, '一次最多导入 500 人');
-      const r = store.importRoster(u.classId, parsed.rows);
-      store.audit(
-        u.classId,
-        { id: u.id, name: u.displayName },
-        'roster.import',
-        `导入名单：新增 ${r.added} 人，已存在 ${r.skipped} 人` + (parsed.skipped.length ? `，${parsed.skipped.length} 行无法识别` : '')
-      );
-      return {
-        ok: true,
-        added: r.added,
-        skipped: r.skipped,
-        invalid: parsed.skipped.slice(0, 20),
-        total: store.rosterCount(u.classId),
       };
     },
 
@@ -1254,7 +1230,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
         // application/octet-stream 是文件上传的原始体，交给处理函数自己按上限读取
         if (!ct.includes('application/octet-stream')) {
           // 名单核查截图识别：多张 base64 截图放在 JSON 里，单独放宽请求体上限（默认 1MB）
-          const bigJson = pathname === '/api/namecheck/ocr';
+          const bigJson = pathname === '/api/namecheck/ocr' || pathname === '/api/roster/import/preview' || pathname === '/api/roster/import/apply';
           ctx.body = await readJson(req, bigJson ? 16 * 1024 * 1024 : undefined);
         }
       }

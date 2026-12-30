@@ -13,6 +13,7 @@ const KIND_LABEL = {
   mail_notice: '发送邮件通知',
   treehole_note: '树洞处理备注',
   namecheck_batch: '名单核查录入',
+  roster_import: '表格导入班级名单',
 };
 const STATUS_LABEL = {
   pending: '待确认',
@@ -90,6 +91,15 @@ function paramRows(d) {
       line += pv.autoClosed ? '；录入后全员核对完成，将自动关闭' : `；录入后还差 ${pv.missingAfter ?? '-'} 人`;
       add('录入预览', line);
     }
+  } else if (d.kind === 'roster_import') {
+    add('导入模式', p.mode === 'overwrite' ? '覆盖（新表里没出现的人将停用）' : '增量（只新增与更新）');
+    const pv = p.preview || {};
+    add('导入预览', `新增 ${pv.added || 0} 人、${pv.changed || 0} 人有信息变更、${pv.unchanged || 0} 人无变化` + (pv.missing ? `、${pv.missing} 人将停用` : '') + (pv.issues ? `、${pv.issues} 条异常不导入` : ''));
+    const names = (p.incoming || []).slice(0, 30).map((r) => r.name + (r.studentNo ? `(${r.studentNo})` : '')).join('、');
+    add('表格里的人', `${(p.incoming || []).length} 行：${names}${(p.incoming || []).length > 30 ? ' …' : ''}`, 'draft-body');
+    const nf = (p.newFields || []).map((f) => f.label).join('、');
+    if (nf) add('新建字段', nf);
+    add('说明', '确认后会写入班级名单（不展示邮箱、手机）；写入后可在「班级名单」页撤销这次导入。');
   }
   return rows;
 }
