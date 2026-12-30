@@ -135,3 +135,34 @@ export function isDemo() {
 export function writable(...nodes) {
   return demoMode ? [] : nodes;
 }
+
+/* ---------------- 当前登录账号与角色（0.12.0 多班级 + 两级账号） ---------------- */
+
+let currentUser = null;
+
+/** main.js 拿到 /api/auth/me 或登录结果后调用，供各视图判断角色与权限 */
+export function setCurrentUser(u) {
+  currentUser = u || null;
+}
+
+export function getCurrentUser() {
+  return currentUser;
+}
+
+/** 是否超管（owner）。演示/未设置时按超管处理（演示是只读浏览，写入口由 writable() 隐藏） */
+export function isOwnerStaff() {
+  if (!currentUser) return true;
+  return currentUser.role === 'owner';
+}
+
+/** 当前账号是否拥有某个权限项（超管恒 true；演示账号同超管） */
+export function can(perm) {
+  if (!currentUser) return true;
+  if (currentUser.role === 'owner') return true;
+  return !!(currentUser.permissions && currentUser.permissions[perm]);
+}
+
+/** 仅超管渲染：班委账号直接不渲染这些写操作 / 管理入口（后端仍会 403 兜底） */
+export function ownerOnly(...nodes) {
+  return isOwnerStaff() ? nodes : [];
+}

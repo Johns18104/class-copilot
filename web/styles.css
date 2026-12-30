@@ -1149,3 +1149,11 @@ select.fb-input { padding: 10px 12px; width: 100%; }
   .roster-form-label { flex: none; }
 }
 .panel .row > .muted { white-space: nowrap; }
+
+/* ===================== 多班级 / 两级账号（0.12.0） ===================== */
+.class-switch-wrap { padding: 0 14px 10px; }
+.class-switch { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 13px; }
+.perm-grid { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; max-height: 32vh; overflow-y: auto; }
+.perm-item { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; cursor: pointer; }
+.perm-item input { margin-top: 2px; }
+.pwd-box { margin: 10px 0; padding: 12px 14px; border: 1px dashed var(--brand); border-radius: 10px; background: var(--brand-weak, rgba(99, 102, 241, .1)); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 20px; letter-spacing: 1px; text-align: center; user-select: all; word-break: break-all; }

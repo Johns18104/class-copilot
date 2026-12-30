@@ -1,7 +1,7 @@
 import { api } from './api.js';
-import { h, mount, toast, setDemoMode } from './ui.js';
+import { h, mount, toast, setDemoMode, setCurrentUser } from './ui.js';
 import { viewSetup } from './views/setup.js';
-import { viewLogin } from './views/login.js';
+import { viewLogin, viewForcePassword } from './views/login.js';
 import { viewShell, normalizeTab } from './views/shell.js';
 import { viewStudent } from './views/student.js';
 import { viewMaterialBoard } from './views/material-board.js';
@@ -35,11 +35,39 @@ function afterAuth() {
   else location.hash = '#/overview';
 }
 
+async function doLogout() {
+  if (state.status && state.status.demo) {
+    // 演示模式：清掉演示 cookie 后回到正常入口
+    location.href = '/?demo=0';
+    return;
+  }
+  try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* 忽略 */ }
+  state.me = null;
+  state.classInfo = null;
+  setCurrentUser(null);
+  location.hash = '#/login';
+  route();
+}
+
+function showForcePassword() {
+  viewForcePassword(root, {
+    me: state.me,
+    onSuccess: (user) => {
+      state.me = user || state.me;
+      setCurrentUser(state.me);
+      toast(`欢迎，${state.me.displayName}`);
+      afterAuth();
+    },
+    onLogout: doLogout,
+  });
+}
+
 function showSetup() {
   viewSetup(root, {
     onSuccess: (res) => {
       state.me = res.user;
       state.classInfo = res.class;
+      setCurrentUser(state.me);
       state.status = { initialised: true };
       afterAuth();
     },
@@ -51,6 +79,11 @@ function showLogin() {
     onSuccess: (res) => {
       state.me = res.user;
       state.classInfo = res.class;
+      setCurrentUser(state.me);
+      if (res.user.mustChangePassword || res.mustChangePassword) {
+        showForcePassword();
+        return;
+      }
       toast(`欢迎回来，${res.user.displayName}`);
       afterAuth();
     },
@@ -116,6 +149,7 @@ async function route() {
       const meRes = await api('/api/auth/me');
       state.me = meRes.user;
       state.classInfo = meRes.class;
+      setCurrentUser(state.me);
     } catch (e) {
       if (e.status === 401) {
         showLogin();
@@ -125,23 +159,17 @@ async function route() {
       return;
     }
   }
+  if (state.me.mustChangePassword) {
+    showForcePassword();
+    return;
+  }
 
   viewShell(root, {
     me: state.me,
     classInfo: state.classInfo,
-    tab: normalizeTab(raw),
+    tab: normalizeTab(raw, state.me),
     sub: route.sub,
-    onLogout: async () => {
-      if (state.status && state.status.demo) {
-        // 演示模式：清掉演示 cookie 后回到正常入口
-        location.href = '/?demo=0';
-        return;
-      }
-      try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* 忽略 */ }
-      state.me = null;
-      state.classInfo = null;
-      location.hash = '#/login';
-    },
+    onLogout: doLogout,
   });
 }
 

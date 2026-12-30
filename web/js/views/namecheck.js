@@ -1,5 +1,5 @@
 import { api, apiUpload } from '../api.js';
-import { h, mount, toast, fmtTime, copyText, openModal, isDemo, writable } from '../ui.js';
+import { h, mount, toast, fmtTime, copyText, openModal, isDemo, writable, ownerOnly } from '../ui.js';
 
 /**
  * 名单核查（M4.4）：复刻旧版「名单核查」玩法并接入班级名单与账号体系。
@@ -80,7 +80,7 @@ export async function renderNamecheck(el, { cls } = {}) {
     h('h2', {}, '① 核对任务 ', taskCnt),
     h('p', { class: 'desc', text: '每个核对事项建一个任务（如「承诺书接龙扣1」），互相独立、各自记名单和进度。全员核对完成自动关闭，也可以随时手动关闭；名单有重名时按学号请人工确认。' }),
     taskListEl,
-    ...writable(h('div', { class: 'action-row nc-mt' }, btnNew))
+    ...writable(...ownerOnly(h('div', { class: 'action-row nc-mt' }, btnNew)))
   );
 
   /* ---------- ② 录入 ---------- */
@@ -132,8 +132,8 @@ export async function renderNamecheck(el, { cls } = {}) {
   );
 
   const pImg = h('div', { class: 'nc-pane' }, dropzone, imgFiles, thumbsEl,
-    h('div', { class: 'action-row nc-mt' }, btnOcr, btnWbOcr, btnAiCfg),
-    aiStatus, wbHint, aiPanel
+    h('div', { class: 'action-row nc-mt' }, btnOcr, btnWbOcr, ...ownerOnly(btnAiCfg)),
+    aiStatus, wbHint, ...ownerOnly(aiPanel)
   );
 
   // 粘贴文本
@@ -161,7 +161,7 @@ export async function renderNamecheck(el, { cls } = {}) {
   const inputPanel = h('div', { class: 'panel' },
     h('h2', {}, '② 录入核对情况 ', curTaskLabel),
     h('div', { class: 'nc-roster-box' }, rosterHint, rosterChips, rosterExcelInput,
-      h('div', { class: 'action-row nc-mt' }, btnImportExcel, btnImportText, btnResetRoster, btnClearStats)
+      h('div', { class: 'action-row nc-mt' }, ...ownerOnly(btnImportExcel, btnImportText, btnResetRoster, btnClearStats))
     ),
     tabsBar, pImg, pText, pExcel
   );
@@ -220,9 +220,9 @@ export async function renderNamecheck(el, { cls } = {}) {
       statBox(stMiss, '还差', 'is-miss')
     ),
     dupGroup, gMissing, gFound, gExtra, emptyEl, batchLog, resultText,
-    h('div', { class: 'action-row nc-mt' }, btnCopyResult, ...writable(btnExportTable, btnCloseTask, btnReopenTask)),
+    h('div', { class: 'action-row nc-mt' }, btnCopyResult, ...writable(btnExportTable, ...ownerOnly(btnCloseTask, btnReopenTask))),
     h('div', { class: 'action-row nc-mt' }, btnCopyFound, btnCopyMissing),
-    exportInfo, ...writable(remindBox)
+    exportInfo, ...writable(...ownerOnly(remindBox))
   );
 
   const noTaskPanel = h('div', { class: 'panel' }, h('div', { class: 'empty', text: '还没有核对任务，点上面「＋ 新建核对任务」开始。' }));
@@ -320,7 +320,7 @@ export async function renderNamecheck(el, { cls } = {}) {
         h('span', { class: badgeCls, text: label }),
         h('span', { class: 'nc-task-title', text: t.title }),
         h('span', { class: 'nc-task-prog' }, h('b', { text: String(t.stats.found) }), `/${t.stats.total} 人` + (pending ? ` · ⚠️${pending}个重名待确认` : '')),
-        ...writable(delBtn)
+        ...writable(...ownerOnly(delBtn))
       );
       row.addEventListener('click', () => {
         setSel(t.id);

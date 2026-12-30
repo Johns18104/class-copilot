@@ -62,12 +62,18 @@ export function createRosterRoutes({ store, requireUser, lookupDataDir = '' }) {
     /* ================= 名单（扩展版） ================= */
     'GET /api/roster': async (ctx) => {
       const u = requireUser(ctx);
+      const owner = u.role === 'owner';
+      const canLookup = owner || !!(u.permissions && u.permissions.lookup);
       return {
         ok: true,
+        role: u.role,
         roster: store.listRosterFull(u.classId),
         fields: store.listRosterFields(u.classId, { includeDisabled: true }),
-        imports: store.listRosterImports(u.classId, 10),
-        lookupFiles: lookupDataDir ? lookupFilesStatus(lookupDataDir) : { disabled: true, fileCount: 0, files: [], indexed: null, needsRebuild: false },
+        // 导入记录、本地花名册文件属于管理信息：班委（普通管理员）只读看名单，不返回这些
+        imports: owner ? store.listRosterImports(u.classId, 10) : [],
+        lookupFiles: (owner || canLookup) && lookupDataDir
+          ? lookupFilesStatus(lookupDataDir)
+          : { disabled: true, fileCount: 0, files: [], indexed: null, needsRebuild: false },
       };
     },
 
@@ -333,10 +339,12 @@ export function createRosterRoutes({ store, requireUser, lookupDataDir = '' }) {
       if (!r) fail(404, '成员不存在');
       const defs = store.listRosterFields(u.classId, { includeDisabled: true });
       const cls = store.getClass(u.classId);
+      // 邮箱 / 手机属 L0：只有具备「查看班级名单」权限（或超管）才在同学卡片里返回
+      const canContact = u.role === 'owner' || !!(u.permissions && u.permissions.roster);
       return {
         ok: true,
         member: {
-          rosterId: r.id, name: r.name, studentNo: r.studentNo || '', email: r.email || '', phone: r.phone || '', active: r.active,
+          rosterId: r.id, name: r.name, studentNo: r.studentNo || '', email: canContact ? (r.email || '') : '', phone: canContact ? (r.phone || '') : '', active: r.active,
           className: cls?.name || '', fields: defs.map((f) => ({ key: f.key, label: f.label, enabled: f.enabled, value: r.fields[f.key] || '' })),
           tasks: store.rosterTaskStatus(u.classId, r.id),
         },

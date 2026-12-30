@@ -12,6 +12,8 @@ import { createNamecheckRoutes } from './namecheck-routes.js';
 import { createRosterRoutes } from './roster-routes.js';
 import { createAgentRoutes } from './agent-routes.js';
 import { createDemoApiHandlers } from './demo-api.js';
+import { createClassRoutes } from './class-routes.js';
+import { accessFor, hasPerm, normalizePermissions, PERM_DENIED_MESSAGE, FORCE_PASSWORD_ALLOW, ROLE_OWNER } from './class-members.js';
 import { collectTaskInput, materialTaskInput, createMaterialTaskFromInput, parseAllowTypes, parseDeadline, parseMaxMb, parseMaterialAutoClose } from './task-input.js';
 
 const COOKIE_NAME = 'cc_session';
@@ -64,13 +66,30 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
   // 用于「账号不存在」时也走一次 scrypt，避免靠响应时间猜账号是否存在
   const DUMMY_HASH = hashPassword('dummy-password-for-timing');
 
+  /** 某账号可见的班级列表（用于切换器） */
+  function classListOf(u) {
+    const list = u.classes || (u.id ? store.listMembershipsForUser(u.id) : []);
+    return list.map((m) => ({
+      id: m.classId ?? m.id,
+      name: m.cls ? m.cls.name : (m.name || ''),
+      role: m.role,
+      archived: !!(m.cls ? m.cls.archived_at : m.archived),
+      isCurrent: (m.classId ?? m.id) === (u.classId ?? u.class_id),
+      isDefault: (m.classId ?? m.id) === (u.defaultClassId ?? u.class_id),
+    }));
+  }
+
   function publicUser(u) {
+    const role = u.role;
     return {
       id: u.id,
       username: u.username,
       displayName: u.displayName ?? u.display_name,
-      role: u.role,
+      role,
       classId: u.classId ?? u.class_id,
+      permissions: u.permissions || normalizePermissions(role, null),
+      mustChangePassword: !!u.mustChangePassword,
+      classes: classListOf(u),
       ...(demo ? { demo: true } : {}),
     };
   }
@@ -238,6 +257,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
     const expiresAt = new Date(Date.now() + ttlSec * 1000).toISOString();
     store.createSession({
       userId: user.id,
+      classId: user.classId ?? null,
       tokenHash: sha256Hex(token),
       expiresAt,
       ip: ctx.ip,
@@ -249,12 +269,16 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
   function loadSession(ctx) {
     if (demo) {
       // 演示模式不需要也不读取真实会话：固定以演示管理员身份只读浏览
+      const role = demoUserRow.role || ROLE_OWNER;
       ctx.user = {
         id: demoUserRow.id,
         classId: demoUserRow.class_id,
+        defaultClassId: demoUserRow.class_id,
         username: demoUserRow.username,
         displayName: demoUserRow.display_name,
-        role: demoUserRow.role,
+        role,
+        permissions: normalizePermissions(role, null),
+        mustChangePassword: false,
       };
       return;
     }
@@ -263,12 +287,22 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
     const row = store.findSession(sha256Hex(token));
     if (!row) return;
     ctx.token = token;
+    // 多班级：会话里带当前班级（sessions.class_id），没有或已失效时回落到默认班 / 第一个可管理的班
+    const memberships = store.listMembershipsForUser(row.user_id);
+    const fallback = memberships.find((m) => m.classId === row.class_id) || memberships[0];
+    const current = (row.session_class_id ? memberships.find((m) => m.classId === row.session_class_id) : null) || fallback;
+    if (!current) return;
+    const role = current.role === ROLE_OWNER ? ROLE_OWNER : 'admin';
     ctx.user = {
       id: row.user_id,
-      classId: row.class_id,
+      classId: current.classId,
+      defaultClassId: row.class_id,
       username: row.username,
       displayName: row.display_name,
-      role: row.role,
+      role,
+      permissions: normalizePermissions(role, current.permissions),
+      mustChangePassword: !!row.must_change_password,
+      classes: memberships,
     };
   }
 
@@ -283,6 +317,8 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
   const namecheckRoutes = createNamecheckRoutes({ store, requireUser });
   // 名单增强（扩展字段 / 表格导入对比 / 快捷检索 / 本地花名册索引）；演示模式不读真实 data/lookup
   const rosterRoutes = createRosterRoutes({ store, requireUser, lookupDataDir: demo ? '' : config.dataDir });
+  // 多班级工作区与账号管理（0.12.0）
+  const classRoutes = createClassRoutes({ store, requireUser });
   // 智能体接入（本机 /api/mcp + 状态接口 + 草稿确认）；演示实例里不提供 MCP
   const agentRoutes = createAgentRoutes({ store, config, requireUser, version, demo, mailNotice: mailRoutes.sendNotice, appBase });
   // 对外只读演示接口（/api/demo/openapi.json、/api/demo/tool*）：只在演示实例里挂载
@@ -293,6 +329,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
     ...treeholeRoutes,
     ...namecheckRoutes,
     ...rosterRoutes,
+    ...classRoutes,
     ...agentRoutes.handlers,
     ...demoApiHandlers,
     'GET /api/health': async () => {
@@ -345,7 +382,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
         return { classId, userId, added, skipped: parsed.rows.length - added + parsed.skipped.length };
       });
 
-      const user = { id: out.userId, classId: out.classId, username, displayName, role: 'owner' };
+      const user = { id: out.userId, classId: out.classId, defaultClassId: out.classId, username, displayName, role: 'owner', permissions: normalizePermissions('owner', null), mustChangePassword: false };
       startSession(ctx, user);
       return {
         ok: true,
@@ -383,10 +420,21 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
 
       limiters.account.reset(keyUser);
       store.touchLogin(u.id);
-      const user = { id: u.id, classId: u.class_id, username: u.username, displayName: u.display_name, role: u.role };
+      // 登录默认进入账号的默认班级（users.class_id）；角色 / 权限以该班成员关系为准
+      const memberships = store.listMembershipsForUser(u.id);
+      const cur = memberships.find((m) => m.classId === u.class_id) || memberships[0];
+      if (!cur) fail(403, '这个账号还没有被分配到任何班级，请联系超管');
+      const role = cur.role === ROLE_OWNER ? ROLE_OWNER : 'admin';
+      const user = {
+        id: u.id, classId: cur.classId, defaultClassId: u.class_id, username: u.username, displayName: u.display_name,
+        role, permissions: normalizePermissions(role, cur.permissions), mustChangePassword: !!u.must_change_password, classes: memberships,
+      };
       startSession(ctx, user);
-      store.audit(u.class_id, { id: u.id, name: u.display_name }, 'auth.login', `登录成功（IP ${ctx.ip}）`);
-      return { ok: true, user: publicUser(user), class: publicClass(store.getClass(u.class_id)) };
+      store.audit(cur.classId, { id: u.id, name: u.display_name }, 'auth.login', `登录成功（IP ${ctx.ip}）`);
+      return {
+        ok: true, user: publicUser(user), class: publicClass(store.getClass(cur.classId)),
+        mustChangePassword: user.mustChangePassword, ...(demo ? { demo: true } : {}),
+      };
     },
 
     'POST /api/auth/logout': async (ctx) => {
@@ -400,6 +448,24 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
       return { ok: true, user: publicUser(u), class: publicClass(store.getClass(u.classId)), ...(demo ? { demo: true } : {}) };
     },
 
+    /* 切换当前班级（会话级）：必须是该班成员，已归档的班不能切过去 */
+    'POST /api/auth/switch-class': async (ctx) => {
+      const u = requireUser(ctx);
+      const classId = Number(ctx.body?.classId);
+      if (!Number.isInteger(classId) || classId <= 0) fail(400, '请指定要切换到的班级');
+      const memberships = store.listMembershipsForUser(u.id);
+      const target = memberships.find((m) => m.classId === classId);
+      if (!target) fail(403, '这个账号没有被授权管理该班级');
+      if (target.cls && target.cls.archived_at) fail(400, '该班级已归档，不能切换过去（超管可先恢复）');
+      const cls = store.getClass(classId);
+      if (!cls) fail(404, '班级不存在');
+      if (ctx.token) store.setSessionClass(sha256Hex(ctx.token), classId);
+      const role = target.role === ROLE_OWNER ? ROLE_OWNER : 'admin';
+      const next = { ...u, classId, role, permissions: normalizePermissions(role, target.permissions), classes: memberships };
+      store.audit(classId, { id: u.id, name: u.displayName }, 'auth.switchClass', `切换到班级「${cls.name}」`);
+      return { ok: true, user: publicUser(next), class: publicClass(cls) };
+    },
+
     /* 改密码后：该账号所有设备的会话全部失效，当前设备换发新会话 */
     'POST /api/auth/change-password': async (ctx) => {
       const u = requireUser(ctx);
@@ -411,27 +477,32 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
       if (problem) fail(400, problem);
       if (newPassword === currentPassword) fail(400, '新密码不能和当前密码相同');
 
+      const forced = !!u.mustChangePassword;
       store.updatePassword(u.id, hashPassword(newPassword));
       store.deleteSessionsForUser(u.id);
-      startSession(ctx, u);
-      store.audit(u.classId, { id: u.id, name: u.displayName }, 'password.change', '修改密码，其他设备已全部退出登录');
-      return { ok: true };
+      const next = { ...u, mustChangePassword: false };
+      startSession(ctx, next);
+      store.audit(u.classId, { id: u.id, name: u.displayName }, 'password.change',
+        forced ? '首次登录修改初始密码成功，其他设备已全部退出登录' : '修改密码，其他设备已全部退出登录');
+      return { ok: true, user: publicUser(next), mustChangePassword: false };
     },
 
     'GET /api/overview': async (ctx) => {
       const u = requireUser(ctx);
-      const collect = store.collectTaskStats(u.classId);
+      const owner = u.role === ROLE_OWNER;
+      const collect = owner ? store.collectTaskStats(u.classId) : {};
       return {
         ok: true,
+        role: u.role,
         class: publicClass(store.getClass(u.classId)),
         stats: {
           rosterCount: store.rosterCount(u.classId),
           userCount: store.countUsers(u.classId),
-          auditCount: store.auditCount(u.classId),
-          treeholeUnread: store.treeholeCounts(u.classId).unread,
+          auditCount: owner ? store.auditCount(u.classId) : 0,
+          treeholeUnread: hasPerm(u, 'treehole') ? store.treeholeCounts(u.classId).unread : 0,
           ...collect,
         },
-        recentAudit: store.listAudit(u.classId, 6),
+        recentAudit: owner ? store.listAudit(u.classId, 6) : [],
       };
     },
 
@@ -1179,7 +1250,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
   // 把 `METHOD /api/path/:param` 形式的键编译成可匹配的路由表
   const routes = Object.entries(handlers).map(([key, fn]) => {
     const sp = key.indexOf(' ');
-    return { method: key.slice(0, sp), segs: key.slice(sp + 1).split('/'), fn };
+    return { key, method: key.slice(0, sp), segs: key.slice(sp + 1).split('/'), fn };
   });
 
   function matchRoute(method, pathname) {
@@ -1196,7 +1267,7 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
           ok = false; break;
         }
       }
-      if (ok) return { fn: r.fn, params };
+      if (ok) return { fn: r.fn, params, key: r.key };
     }
     return null;
   }
@@ -1224,6 +1295,18 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
       if (!matched) fail(404, '接口不存在');
       ctx.params = matched.params;
       loadSession(ctx);
+      // 权限即过滤器（0.12.0）：首次登录强制改密、超管专属、班委逐项权限；越权一律 403
+      if (ctx.user) {
+        if (ctx.user.mustChangePassword && !FORCE_PASSWORD_ALLOW.has(matched.key)) {
+          fail(403, '首次登录（或密码被重置）后请先修改初始密码');
+        }
+        const need = accessFor(matched.key);
+        if (need === ROLE_OWNER) {
+          if (ctx.user.role !== ROLE_OWNER) fail(403, '这个操作仅超管可用');
+        } else if (need !== 'any' && !hasPerm(ctx.user, need)) {
+          fail(403, PERM_DENIED_MESSAGE[need] || '当前账号没有这个权限');
+        }
+      }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         checkOrigin(req);
         const ct = String(req.headers['content-type'] || '').toLowerCase();

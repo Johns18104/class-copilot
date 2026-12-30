@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, fmtSize, copyText, openModal, isDemo, writable } from '../ui.js';
+import { h, mount, toast, fmtTime, fmtSize, copyText, openModal, isDemo, writable, ownerOnly, can, isOwnerStaff } from '../ui.js';
 import { openJobCreated, showManualCopy } from '../notify-ui.js';
 
 const TYPE_LABELS = { doc: '文档', sheet: '表格', slide: '演示', image: '图片', archive: '压缩包' };
@@ -108,7 +108,7 @@ async function renderList(el, cls) {
       const { tasks } = await api('/api/collect/tasks');
       if (!tasks.length) {
         mount(listWrap, h('div', { class: 'panel' },
-          h('div', { class: 'empty', text: '还没有收集任务。点右上角「新建任务」创建第一个，然后把上面的同学入口链接发到班级群。' })
+          h('div', { class: 'empty', text: isOwnerStaff() ? '还没有收集任务。点右上角「新建任务」创建第一个，然后把上面的同学入口链接发到班级群。' : '还没有收集任务。' })
         ));
         return;
       }
@@ -123,9 +123,11 @@ async function renderList(el, cls) {
       h('div', { class: 'row row-between' },
         h('div', {},
           h('h2', { text: '文档在线收集' }),
-          h('p', { class: 'desc', text: '同学免登录选名字上传文件；你在这里看谁交了、谁没交，可单独下载或打包导出 ZIP。' })
+          h('p', { class: 'desc', text: isOwnerStaff()
+            ? '同学免登录选名字上传文件；你在这里看谁交了、谁没交，可单独下载或打包导出 ZIP。'
+            : '班委账号：可查看每个收集任务的应交 / 已交 / 未交人数与已交明细。' })
         ),
-        ...writable(openBtn)
+        ...writable(...ownerOnly(openBtn))
       ),
       demo
         ? h('div', { class: 'hint', text: '演示模式只读：可以查看任务、下载文件、打包导出 ZIP；新建 / 关闭 / 删除与提醒发送已隐藏。' })
@@ -219,19 +221,22 @@ function paintDetail(el, cls, data) {
     onClick: () => openRemind(cls, task, unsubmitted, reload),
   }, unsubmitted.length ? `一键提醒未交（${unsubmitted.length}）` : '都交了，无需提醒');
 
+  const canFiles = can('collectFiles');
   const actions = h('div', { class: 'action-row' },
-    ...writable(remindBtn),
-    ...writable(open
+    ...writable(...ownerOnly(remindBtn)),
+    ...writable(...ownerOnly(open
       ? h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => patch({ status: 'closed' }, '任务已关闭，同学不能再上传') }, '关闭任务')
-      : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => patch({ status: 'open' }, '任务已重新开启') }, '重新开启')),
-    ...writable(h('button', {
+      : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => patch({ status: 'open' }, '任务已重新开启') }, '重新开启'))),
+    ...writable(...ownerOnly(h('button', {
       class: 'btn btn-ghost btn-sm', type: 'button',
       onClick: () => patch({ pinned: !task.pinned }, task.pinned ? '已取消置顶' : '已置顶'),
-    }, task.pinned ? '取消置顶' : '置顶')),
-    fileCount > 0
-      ? h('a', { class: 'btn btn-ghost btn-sm', href: `/api/collect/tasks/${task.id}/zip` }, '导出全部 ZIP')
-      : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', disabled: true }, '导出全部 ZIP'),
-    ...writable(h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button', onClick: removeTask }, '删除任务'))
+    }, task.pinned ? '取消置顶' : '置顶'))),
+    canFiles
+      ? (fileCount > 0
+        ? h('a', { class: 'btn btn-ghost btn-sm', href: `/api/collect/tasks/${task.id}/zip` }, '导出全部 ZIP')
+        : h('button', { class: 'btn btn-ghost btn-sm', type: 'button', disabled: true }, '导出全部 ZIP'))
+      : null,
+    ...writable(...ownerOnly(h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button', onClick: removeTask }, '删除任务')))
   );
 
   const head = h('div', { class: 'panel' },
@@ -281,9 +286,11 @@ function paintDetail(el, cls, data) {
     ),
     h('td', {},
       h('div', { class: 'file-list' }, s.files.map((f) => h('div', { class: 'file-row' },
-        h('a', { class: 'file-name', href: `/api/collect/files/${f.id}/download` }, f.originalName),
+        canFiles
+          ? h('a', { class: 'file-name', href: `/api/collect/files/${f.id}/download` }, f.originalName)
+          : h('span', { class: 'file-name', text: f.originalName }),
         h('span', { class: 'muted', text: fmtSize(f.size) }),
-        ...writable(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => removeFile(f) }, '删除'))
+        ...writable(...ownerOnly(h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => removeFile(f) }, '删除')))
       )))
     ),
     h('td', { class: 'muted nowrap', text: fmtTime(s.files[0] && s.files[0].createdAt) })
@@ -294,20 +301,21 @@ function paintDetail(el, cls, data) {
     submitted.length
       ? h('div', { class: 'table-wrap' }, h('table', {},
           h('thead', {}, h('tr', {},
-            h('th', { text: '同学' }), h('th', { text: '文件（点文件名下载）' }), h('th', { text: '提交时间' })
+            h('th', { text: '同学' }), h('th', { text: canFiles ? '文件（点文件名下载）' : '文件（仅超管可下载）' }), h('th', { text: '提交时间' })
           )),
           h('tbody', {}, rows)
         ))
       : h('div', { class: 'empty', text: '还没有人提交文件。' })
   );
 
-  const jobsPanel = h('div', { class: 'panel' },
+  const owner = isOwnerStaff();
+  const jobsPanel = owner ? h('div', { class: 'panel' },
     h('h2', { text: '通知记录' }),
     h('div', { class: 'empty', text: '加载中…' })
-  );
+  ) : null;
 
   mount(el, head, stats, unsubmittedPanel, submittedPanel, jobsPanel);
-  startJobsPanel(jobsPanel, task.id);
+  if (jobsPanel) startJobsPanel(jobsPanel, task.id);
 }
 
 /* ---------------- 一键提醒未交（通知记录 + 确认弹窗） ---------------- */

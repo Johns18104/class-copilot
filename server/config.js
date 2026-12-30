@@ -68,5 +68,5 @@ export const config = {
     keyFile: process.env.CC_AGENT_KEY_FILE ? path.resolve(process.env.CC_AGENT_KEY_FILE) : path.join(dataDir, 'agent.key'),
   },
   storage: readStorageConfig(),
-  version: '0.11.4',
+  version: '0.12.0',
 };

@@ -7,7 +7,7 @@
  * - 全局搜索条（Ctrl/⌘ K）+ 同学卡片（基础信息 + 扩展字段 + 任务状态）
  */
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, openModal, writable, isDemo } from '../ui.js';
+import { h, mount, toast, fmtTime, openModal, writable, isDemo, ownerOnly, isOwnerStaff } from '../ui.js';
 
 /* ===================== 公共小工具 ===================== */
 
@@ -397,6 +397,7 @@ export function openMemberCard(rosterId, { editable, fields, onChanged }) {
 
 export async function renderRoster(el, { cls } = {}) {
   const demo = isDemo();
+  const owner = isOwnerStaff();
   const state = { data: null, q: '', filters: {}, editing: null };
   const host = h('div', {});
   mount(el, host);
@@ -443,7 +444,7 @@ export async function renderRoster(el, { cls } = {}) {
     const list = filteredRoster();
     const box = h('div', {});
     if (!state.data.roster.length) {
-      box.appendChild(h('div', { class: 'empty', text: '还没有名单。点右上角「导入表格」或「添加成员」开始。' }));
+      box.appendChild(h('div', { class: 'empty', text: owner ? '还没有名单。点右上角「导入表格」或「添加成员」开始。' : '还没有名单。请找超管导入班级名单。' }));
       return box;
     }
     if (!list.length) {
@@ -453,15 +454,15 @@ export async function renderRoster(el, { cls } = {}) {
     const head = h('thead', {}, h('tr', {},
       h('th', { text: '#' }), h('th', { text: '学号' }), h('th', { text: '姓名' }),
       ...fields.map((f) => h('th', { text: f.label })),
-      h('th', { text: '邮箱' }), h('th', { text: '手机' }), h('th', { text: '操作' })));
+      h('th', { text: '邮箱' }), h('th', { text: '手机' }), ...(owner ? [h('th', { text: '操作' })] : [])));
     const rows = list.map((m, i) => h('tr', {},
       h('td', { class: 'muted', text: String(i + 1) }),
       h('td', { text: m.studentNo || '' }),
-      h('td', {}, h('a', { href: 'javascript:void(0)', text: m.name, onClick: () => openMemberCard(m.id, { editable: !demo, fields: state.data.fields, onChanged: load }) })),
+      h('td', {}, h('a', { href: 'javascript:void(0)', text: m.name, onClick: () => openMemberCard(m.id, { editable: !demo && owner, fields: state.data.fields, onChanged: load }) })),
       ...fields.map((f) => h('td', { text: m.fields?.[f.key] || '' })),
       h('td', { text: m.email || '' }),
       h('td', { text: m.phone || '' }),
-      h('td', { class: 'roster-ops' },
+      owner ? h('td', { class: 'roster-ops' },
         ...writable(
           h('button', { class: 'btn btn-ghost btn-sm', type: 'button', text: '编辑', onClick: () => memberFieldsModal({ member: m, fields: state.data.fields, onSaved: load }) }),
           h('button', { class: 'btn btn-ghost btn-sm', type: 'button', text: '停用', onClick: async () => {
@@ -469,7 +470,7 @@ export async function renderRoster(el, { cls } = {}) {
             try { await api(`/api/roster/${m.id}/disable`, { method: 'POST', body: {} }); toast('已停用'); load(); } catch (e) { toast(e.message || '操作失败', 'err'); }
           } })
         )
-      )
+      ) : null
     ));
     box.appendChild(h('div', { class: 'table-wrap' }, h('table', {}, head, h('tbody', {}, rows))));
     return box;
@@ -490,7 +491,7 @@ export async function renderRoster(el, { cls } = {}) {
     let tableHost = h('div', {});
     function refreshTable() { mount(tableHost, renderTable()); }
 
-    const actions = demo ? [] : [
+    const actions = demo || !owner ? [] : [
       h('button', { class: 'btn btn-sm', type: 'button', text: '字段设置', onClick: () => fieldsModal({ fields: d.fields, onChanged: () => load() }) }),
       h('button', { class: 'btn btn-sm', type: 'button', text: '添加成员', onClick: () => memberFieldsModal({ member: null, fields: d.fields, onSaved: load }) }),
       h('button', { class: 'btn btn-primary btn-sm', type: 'button', text: '导入表格', onClick: () => importModal({ fields: d.fields, onDone: load }) }),
@@ -528,9 +529,9 @@ export async function renderRoster(el, { cls } = {}) {
         h('div', { class: 'row row-between' },
           h('div', {}, h('h2', { text: '本地花名册文件检索' }),
             h('p', { class: 'desc', text: `data/lookup/ 里有 ${lookup.fileCount} 个只读花名册（${lookup.files.slice(0, 3).join('、')}${lookup.files.length > 3 ? ' 等' : ''}）；${lookup.indexed ? `已索引 ${lookup.indexed.rows} 行（${fmtTime(lookup.indexed.builtAt)}）` : '尚未建立索引'}。只读派生数据，不参与任务通知。` })),
-          ...writable(h('button', { class: 'btn btn-sm', type: 'button', text: lookup.needsRebuild || !lookup.indexed ? '重建索引' : '重新索引', onClick: async () => {
+          ...writable(...ownerOnly(h('button', { class: 'btn btn-sm', type: 'button', text: lookup.needsRebuild || !lookup.indexed ? '重建索引' : '重新索引', onClick: async () => {
             try { const r = await api('/api/lookup/rebuild', { method: 'POST', body: {} }); toast(`已索引 ${r.rows} 行` + (r.errors?.length ? `，${r.errors.length} 个文件跳过` : '')); load(); } catch (e) { toast(e.message || '重建失败', 'err'); }
-          } }))),
+          } })))),
         lookup.indexed ? h('div', {}, lq, out) : null);
     }
 
@@ -538,7 +539,9 @@ export async function renderRoster(el, { cls } = {}) {
       h('div', { class: 'panel' },
         h('div', { class: 'row row-between' },
           h('div', {}, h('h2', { text: '班级名单' }),
-            h('p', { class: 'desc', text: '所有收集、纸质材料收发统计、通知模块都共用这份名单。点姓名可看同学卡片；搜索即时生效，支持多个关键词（如「宿舍 201」「河南 女」）。' })),
+            h('p', { class: 'desc', text: owner
+              ? '所有收集、纸质材料收发统计、通知模块都共用这份名单。点姓名可看同学卡片；搜索即时生效，支持多个关键词（如「宿舍 201」「河南 女」）。'
+              : '班委账号：班级名单为只读（可查看、搜索与打开同学卡片）；修改 / 导入 / 停用成员由超管操作。' })),
           h('div', { class: 'row' }, h('span', { class: 'muted', text: `共 ${d.roster.length} 人` }), ...actions)),
         h('div', { class: 'roster-toolbar' }, qIn, ...filterSelects),
         tableHost),

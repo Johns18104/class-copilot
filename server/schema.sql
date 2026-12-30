@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS classes (
   public_id  TEXT NOT NULL DEFAULT '',
   settings   TEXT NOT NULL DEFAULT '{}',
   is_demo    INTEGER NOT NULL DEFAULT 0,
+  archived_at TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role          TEXT NOT NULL DEFAULT 'admin',
   disabled      INTEGER NOT NULL DEFAULT 0,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
   created_at    TEXT NOT NULL,
   last_login_at TEXT
 );
@@ -33,6 +35,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  class_id   INTEGER,
   token_hash TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
@@ -372,3 +375,16 @@ CREATE TABLE IF NOT EXISTS roster_imports (
   undone_at       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_roster_imports_class ON roster_imports(class_id, id);
+
+-- 班级成员与角色（一个账号可管理多个班）：owner 超管（班长/辅导员），admin 普通管理员（班委）
+CREATE TABLE IF NOT EXISTS class_members (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  class_id    INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  role        TEXT NOT NULL DEFAULT 'admin',     -- owner | admin
+  permissions TEXT NOT NULL DEFAULT '{}',        -- 普通管理员逐项开关（JSON）；超管恒为全部权限
+  created_at  TEXT NOT NULL,
+  UNIQUE(user_id, class_id)
+);
+CREATE INDEX IF NOT EXISTS idx_class_members_class ON class_members(class_id);
+CREATE INDEX IF NOT EXISTS idx_class_members_user ON class_members(user_id);

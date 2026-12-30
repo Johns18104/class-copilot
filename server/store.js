@@ -50,13 +50,18 @@ export function createStore(db) {
       return db.prepare('SELECT id, name, school, college, grade, term FROM classes ORDER BY id').all();
     },
     getClassOwner(classId) {
-      return db.prepare("SELECT id, username, display_name AS displayName FROM users WHERE class_id = ? AND role = 'owner' ORDER BY id LIMIT 1").get(classId) || null;
+      return db.prepare(`
+        SELECT u.id, u.username, u.display_name AS displayName
+        FROM class_members m JOIN users u ON u.id = m.user_id
+        WHERE m.class_id = ? AND m.role = 'owner' AND u.disabled = 0
+        ORDER BY m.id LIMIT 1
+      `).get(classId) || null;
     },
     getClass(id) {
-      return db.prepare('SELECT id, name, school, college, grade, term, public_id, settings, is_demo, created_at FROM classes WHERE id = ?').get(id);
+      return db.prepare('SELECT id, name, school, college, grade, term, public_id, settings, is_demo, archived_at, created_at FROM classes WHERE id = ?').get(id);
     },
     getClassByPublicId(publicId) {
-      return db.prepare('SELECT id, name, school, college, grade, term, public_id, settings, created_at FROM classes WHERE public_id = ?').get(String(publicId || '')) || null;
+      return db.prepare('SELECT id, name, school, college, grade, term, public_id, settings, archived_at, created_at FROM classes WHERE public_id = ?').get(String(publicId || '')) || null;
     },
     /** 班级通知等设置（存 classes.settings JSON） */
     getClassSettings(classId) {
@@ -77,6 +82,24 @@ export function createStore(db) {
       const merged = { ...store.getClassSettings(classId), ...patch };
       db.prepare('UPDATE classes SET settings = ? WHERE id = ?').run(JSON.stringify(merged), classId);
       return merged;
+    },
+    updateClass(classId, patch = {}) {
+      const cur = db.prepare('SELECT id, name, school, college, grade, term, archived_at FROM classes WHERE id = ?').get(classId);
+      if (!cur) return null;
+      const next = {
+        name: patch.name !== undefined ? String(patch.name) : cur.name,
+        school: patch.school !== undefined ? String(patch.school) : cur.school,
+        college: patch.college !== undefined ? String(patch.college) : cur.college,
+        grade: patch.grade !== undefined ? String(patch.grade) : cur.grade,
+        term: patch.term !== undefined ? String(patch.term) : cur.term,
+        archived_at: patch.archived_at !== undefined ? (patch.archived_at || null) : cur.archived_at,
+      };
+      db.prepare('UPDATE classes SET name = ?, school = ?, college = ?, grade = ?, term = ?, archived_at = ? WHERE id = ?')
+        .run(next.name, next.school, next.college, next.grade, next.term, next.archived_at, classId);
+      return db.prepare('SELECT id, name, school, college, grade, term, public_id, settings, is_demo, archived_at, created_at FROM classes WHERE id = ?').get(classId);
+    },
+    deleteClassCascadeCheck(classId) {
+      return Number(db.prepare('SELECT COUNT(*) AS c FROM class_members WHERE class_id = ?').get(classId).c);
     },
     createClass({ name, school = '', college = '', grade = '', term = '', isDemo = 0 }) {
       const r = db.prepare(
@@ -101,11 +124,15 @@ export function createStore(db) {
     },
 
     /* ---------------- 管理员账号 ---------------- */
-    createUser({ classId, username, displayName, passwordHash, role = 'owner' }) {
+    createUser({ classId, username, displayName, passwordHash, role = 'owner', mustChangePassword = false }) {
       const r = db.prepare(
-        'INSERT INTO users (class_id, username, display_name, password_hash, role, created_at) VALUES (?,?,?,?,?,?)'
-      ).run(classId, username, displayName, passwordHash, role, now());
-      return Number(r.lastInsertRowid);
+        'INSERT INTO users (class_id, username, display_name, password_hash, role, must_change_password, created_at) VALUES (?,?,?,?,?,?,?)'
+      ).run(classId, username, displayName, passwordHash, role, mustChangePassword ? 1 : 0, now());
+      const id = Number(r.lastInsertRowid);
+      // 同时在默认班里建立成员关系（老库由 db.js 启动时回填）
+      db.prepare('INSERT OR IGNORE INTO class_members (user_id, class_id, role, permissions, created_at) VALUES (?,?,?,?,?)')
+        .run(id, classId, role === 'owner' ? 'owner' : 'admin', '{}', now());
+      return id;
     },
     findUserByUsername(username) {
       return db.prepare('SELECT * FROM users WHERE username = ?').get(username) || null;
@@ -113,26 +140,112 @@ export function createStore(db) {
     findUserById(id) {
       return db.prepare('SELECT * FROM users WHERE id = ?').get(id) || null;
     },
+    updateUser(userId, patch = {}) {
+      const cur = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+      if (!cur) return null;
+      const next = {
+        username: patch.username !== undefined ? String(patch.username) : cur.username,
+        display_name: patch.display_name !== undefined ? String(patch.display_name) : cur.display_name,
+        disabled: patch.disabled !== undefined ? (patch.disabled ? 1 : 0) : cur.disabled,
+        role: patch.role !== undefined ? String(patch.role) : cur.role,
+        class_id: patch.class_id !== undefined ? Number(patch.class_id) : cur.class_id,
+        must_change_password: patch.must_change_password !== undefined ? (patch.must_change_password ? 1 : 0) : cur.must_change_password,
+      };
+      db.prepare('UPDATE users SET username = ?, display_name = ?, disabled = ?, role = ?, class_id = ?, must_change_password = ? WHERE id = ?')
+        .run(next.username, next.display_name, next.disabled, next.role, next.class_id, next.must_change_password, userId);
+      return db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    },
+    deleteUser(userId) {
+      db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    },
     countUsers(classId) {
-      return Number(db.prepare('SELECT COUNT(*) AS c FROM users WHERE class_id = ?').get(classId).c);
+      return Number(db.prepare('SELECT COUNT(DISTINCT user_id) AS c FROM class_members WHERE class_id = ?').get(classId).c);
     },
     touchLogin(userId) {
       db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now(), userId);
     },
     updatePassword(userId, passwordHash) {
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(passwordHash, userId);
+      db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(passwordHash, userId);
+    },
+
+    /* ---------------- 班级成员（多班级 + 两级角色） ---------------- */
+    listMembershipsForUser(userId) {
+      const rows = db.prepare(`
+        SELECT m.class_id AS classId, m.role, m.permissions, m.created_at AS joinedAt,
+               c.id, c.name, c.school, c.college, c.grade, c.term, c.public_id, c.archived_at, c.is_demo, c.created_at
+        FROM class_members m JOIN classes c ON c.id = m.class_id
+        WHERE m.user_id = ? ORDER BY c.id
+      `).all(userId);
+      let out = rows.map((r) => ({
+        classId: r.classId, role: r.role, permissions: r.permissions, joinedAt: r.joinedAt,
+        cls: {
+          id: r.id, name: r.name, school: r.school, college: r.college, grade: r.grade, term: r.term,
+          public_id: r.public_id, archived_at: r.archived_at, is_demo: r.is_demo, created_at: r.created_at,
+        },
+      }));
+      if (!out.length) {
+        // 兜底：老库 / 测试里直接写入 users 表、还没有成员记录的账号，按其默认班与 users.role 补一条
+        const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+        if (u) {
+          const c = db.prepare('SELECT id, name, school, college, grade, term, public_id, archived_at, is_demo, created_at FROM classes WHERE id = ?').get(u.class_id);
+          if (c) out = [{ classId: c.id, role: u.role === 'owner' ? 'owner' : 'admin', permissions: '{}', joinedAt: u.created_at, cls: c }];
+        }
+      }
+      return out;
+    },
+    getMembership(userId, classId) {
+      const r = db.prepare('SELECT user_id AS userId, class_id AS classId, role, permissions, created_at FROM class_members WHERE user_id = ? AND class_id = ?').get(userId, classId);
+      if (r) return r;
+      const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+      if (u && Number(u.class_id) === Number(classId)) return { userId: u.id, classId: u.class_id, role: u.role === 'owner' ? 'owner' : 'admin', permissions: '{}', created_at: u.created_at };
+      return null;
+    },
+    upsertMembership(userId, classId, { role = 'admin', permissions = {} } = {}) {
+      const permJson = typeof permissions === 'string' ? permissions : JSON.stringify(permissions || {});
+      const existing = db.prepare('SELECT id FROM class_members WHERE user_id = ? AND class_id = ?').get(userId, classId);
+      if (existing) {
+        db.prepare('UPDATE class_members SET role = ?, permissions = ? WHERE id = ?').run(role === 'owner' ? 'owner' : 'admin', permJson, existing.id);
+      } else {
+        db.prepare('INSERT INTO class_members (user_id, class_id, role, permissions, created_at) VALUES (?,?,?,?,?)')
+          .run(userId, classId, role === 'owner' ? 'owner' : 'admin', permJson, now());
+      }
+      return this.getMembership(userId, classId);
+    },
+    deleteMembership(userId, classId) {
+      db.prepare('DELETE FROM class_members WHERE user_id = ? AND class_id = ?').run(userId, classId);
+    },
+    countClassOwners(classId) {
+      return Number(db.prepare("SELECT COUNT(*) AS c FROM class_members WHERE class_id = ? AND role = 'owner'").get(classId).c);
+    },
+    listClassMembers(classId) {
+      return db.prepare(`
+        SELECT u.id AS userId, u.username, u.display_name AS displayName, u.role AS userRole,
+               u.disabled, u.must_change_password AS mustChangePassword, u.last_login_at AS lastLoginAt,
+               u.class_id AS defaultClassId, u.created_at AS createdAt,
+               m.role, m.permissions, m.created_at AS joinedAt
+        FROM class_members m JOIN users u ON u.id = m.user_id
+        WHERE m.class_id = ? ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, u.id
+      `).all(classId);
+    },
+    membershipsOfUser(userId) {
+      return db.prepare(`
+        SELECT m.class_id AS classId, m.role, c.name, c.archived_at
+        FROM class_members m JOIN classes c ON c.id = m.class_id
+        WHERE m.user_id = ? ORDER BY c.id
+      `).all(userId);
     },
 
     /* ---------------- 会话 ---------------- */
-    createSession({ userId, tokenHash, expiresAt, ip = '', ua = '' }) {
+    createSession({ userId, classId = null, tokenHash, expiresAt, ip = '', ua = '' }) {
       db.prepare(
-        'INSERT INTO sessions (user_id, token_hash, created_at, expires_at, ip, user_agent) VALUES (?,?,?,?,?,?)'
-      ).run(userId, tokenHash, now(), expiresAt, ip, String(ua || '').slice(0, 300));
+        'INSERT INTO sessions (user_id, class_id, token_hash, created_at, expires_at, ip, user_agent) VALUES (?,?,?,?,?,?,?)'
+      ).run(userId, classId, tokenHash, now(), expiresAt, ip, String(ua || '').slice(0, 300));
     },
     findSession(tokenHash) {
       const row = db.prepare(`
-        SELECT s.id AS session_id, s.expires_at,
-               u.id AS user_id, u.class_id, u.username, u.display_name, u.role, u.disabled
+        SELECT s.id AS session_id, s.expires_at, s.class_id AS session_class_id,
+               u.id AS user_id, u.class_id, u.username, u.display_name, u.role, u.disabled,
+               u.must_change_password
         FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ?
       `).get(tokenHash);
@@ -142,6 +255,9 @@ export function createStore(db) {
         return null;
       }
       return row;
+    },
+    setSessionClass(tokenHash, classId) {
+      db.prepare('UPDATE sessions SET class_id = ? WHERE token_hash = ?').run(classId, tokenHash);
     },
     deleteSessionByHash(tokenHash) {
       db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);

@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, mount, toast, fmtTime, openModal, isDemo, writable } from '../ui.js';
+import { h, mount, toast, fmtTime, openModal, isDemo, writable, ownerOnly, isOwnerStaff } from '../ui.js';
 import { openJobCreated } from '../notify-ui.js';
 import { renderCollect } from './collect.js';
 import { renderMaterial } from './material.js';
@@ -8,6 +8,7 @@ import { renderTreehole } from './treehole.js';
 import { renderNamecheck } from './namecheck.js';
 import { renderDrafts } from './drafts.js';
 import { renderRoster, mountGlobalSearch } from './roster.js';
+import { renderClasses } from './classes.js';
 
 const TABS = [
   { id: 'overview', label: '总览' },
@@ -18,6 +19,7 @@ const TABS = [
   { id: 'treehole', label: '匿名树洞' },
   { id: 'namecheck', label: '名单核查' },
   { id: 'roster', label: '班级名单' },
+  { id: 'classes', label: '班级与账号' },
   { id: 'audit', label: '操作日志' },
   { id: 'settings', label: '设置' },
 ];
@@ -82,6 +84,17 @@ const ACTION_LABELS = {
   'agent.draft.approve': '智能体草稿 · 批准执行',
   'agent.draft.reject': '智能体草稿 · 驳回',
   'agent.draft.dismiss': '智能体草稿 · 忽略',
+  'auth.switchClass': '切换班级',
+  'class.create': '新建班级',
+  'class.update': '修改班级信息',
+  'class.archive': '归档 / 恢复班级',
+  'class.split': '按年级名单自动分班',
+  'account.create': '新建账号',
+  'account.update': '修改账号 / 权限',
+  'account.resetPassword': '重置账号密码',
+  'account.delete': '删除 / 移出账号',
+  'account.addMember': '把已有账号加入班级',
+  'account.removeMember': '把账号移出班级',
 };
 
 /** 审计动作名 → 中文；agent.<工具名> 统一显示为智能体工具调用 */
@@ -91,8 +104,23 @@ function actionLabel(action) {
   return action;
 }
 
-export function normalizeTab(tab) {
-  return TABS.some((t) => t.id === tab) ? tab : 'overview';
+/** 当前账号可访问的页面：超管全部；班委按角色 / 权限过滤（后端接口另有一层 403 兜底） */
+export function tabAllowed(id, me) {
+  if (!me || me.role === 'owner') return true;
+  const p = me.permissions || {};
+  if (id === 'overview' || id === 'settings') return true;
+  if (id === 'drafts') return !!p.draft;
+  if (id === 'collect') return !!p.collect;
+  if (id === 'material') return !!p.material;
+  if (id === 'mail') return !!p.mail;
+  if (id === 'treehole') return !!p.treehole;
+  if (id === 'namecheck') return !!p.namecheck;
+  if (id === 'roster') return !!p.roster;
+  return false; // audit / classes 仅超管
+}
+
+export function normalizeTab(tab, me) {
+  return TABS.some((t) => t.id === tab) && tabAllowed(tab, me) ? tab : 'overview';
 }
 
 export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
@@ -105,7 +133,7 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
   const treeholeBadge = h('span', { class: 'nav-badge hidden' });
   const draftBadge = h('span', { class: 'nav-badge hidden' });
   let draftNav = null;
-  const navItems = TABS.map((t) => {
+  const navItems = TABS.filter((t) => tabAllowed(t.id, me) && !(demo && (t.id === 'classes' || t.id === 'audit'))).map((t) => {
     if (t.id === 'treehole') {
       return h('a', { class: t.id === tab ? 'nav-item active' : 'nav-item', href: `#/${t.id}` }, h('span', { text: t.label }), treeholeBadge);
     }
@@ -115,6 +143,25 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
     }
     return h('a', { class: t.id === tab ? 'nav-item active' : 'nav-item', href: `#/${t.id}` }, t.label);
   });
+
+  // 侧栏班级切换器：账号可管理多个未归档班级时显示（切换后刷新页面进入新班级的工作台）
+  const activeClasses = (me.classes || []).filter((c) => !c.archived);
+  let classSwitcher = null;
+  if (!demo && activeClasses.length > 1) {
+    const sel = h('select', { class: 'class-switch', 'aria-label': '切换班级' },
+      activeClasses.map((c) => h('option', { value: String(c.id), selected: c.id === me.classId, text: `${c.name}（${c.role === 'owner' ? '超管' : '班委'}）` })));
+    sel.addEventListener('change', async () => {
+      const classId = Number(sel.value);
+      try {
+        await api('/api/auth/switch-class', { method: 'POST', body: { classId } });
+        window.location.reload();
+      } catch (e) {
+        toast(e.message || '切换班级失败', 'err');
+        sel.value = String(me.classId);
+      }
+    });
+    classSwitcher = h('div', { class: 'class-switch-wrap' }, sel);
+  }
 
   mount(root,
     h('div', { class: 'shell' },
@@ -126,11 +173,12 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
             h('div', { class: 'brand-sub', text: '班级工作台' })
           )
         ),
+        classSwitcher,
         h('nav', { class: 'nav' }, navItems),
         h('div', { class: 'side-foot' },
           h('div', {},
             h('div', { class: 'me-name', text: me.displayName }),
-            h('div', { class: 'me-role', text: demo ? '演示账号 · 只读浏览' : `${me.role === 'owner' ? '主管理员' : '管理员'} · ${me.username}` })
+            h('div', { class: 'me-role', text: demo ? '演示账号 · 只读浏览' : `${me.role === 'owner' ? '超管（班长 / 辅导员）' : '班委（普通管理员）'} · ${me.username}` })
           ),
           demo
             ? h('a', { class: 'btn btn-ghost btn-sm', href: '/?demo=0' }, '退出演示')
@@ -157,21 +205,52 @@ export function viewShell(root, { me, classInfo, tab, sub = '', onLogout }) {
     )
   );
 
-  mountGlobalSearch(root.querySelector('.gs-host'));
+  if (tabAllowed('roster', me) && (me.role === 'owner' || (me.permissions && me.permissions.lookup))) mountGlobalSearch(root.querySelector('.gs-host'));
 
   if (tab === 'drafts') renderDrafts(content, { me });
   else if (tab === 'collect') renderCollect(content, { cls, sub });
-  else if (tab === 'material') renderMaterial(content, { cls, sub });
+  else if (tab === 'material') {
+    if (isOwnerStaff()) renderMaterial(content, { cls, sub });
+    else renderMaterialReadonly(content, { cls });
+  }
   else if (tab === 'mail') renderMail(content, { cls });
   else if (tab === 'treehole') renderTreehole(content, { cls });
   else if (tab === 'namecheck') renderNamecheck(content, { cls });
   else if (tab === 'roster') renderRoster(content, { cls });
+  else if (tab === 'classes') renderClasses(content, { me, cls });
   else if (tab === 'audit') renderAudit(content);
   else if (tab === 'settings') renderSettings(content, { me, cls });
   else renderOverview(content, { me, cls });
 
-  refreshTreeholeBadge(treeholeBadge);
+  if (me.role === 'owner' || (me.permissions && me.permissions.treehole)) refreshTreeholeBadge(treeholeBadge);
   refreshDraftBadge(draftNav, draftBadge);
+}
+
+/** 班委（普通管理员）的纸质材料页：只读看任务与进度，点选标记去任务专属班委端 */
+async function renderMaterialReadonly(el, { cls }) {
+  mount(el, h('div', { class: 'panel' }, h('div', { class: 'empty', text: '加载中…' })));
+  try {
+    const d = await api('/api/material/panel');
+    const tasks = d.tasks || [];
+    const boardHref = `#/m/${cls.publicId || ''}`;
+    mount(el, h('div', { class: 'panel' },
+      h('div', { class: 'row row-between' },
+        h('div', {},
+          h('h2', { text: '纸质材料收发统计' }),
+          h('p', { class: 'desc', text: '班委账号：可查看各任务进度；点选标记（谁已交 / 未交、连续标记）请打开班委端看板，把链接发到班委群即可免登录使用。' })),
+        h('a', { class: 'btn btn-primary btn-sm', href: boardHref, target: '_blank' }, '打开班委端看板')),
+      tasks.length
+        ? h('div', { class: 'table-wrap' }, h('table', {},
+            h('thead', {}, h('tr', {}, h('th', { text: '任务' }), h('th', { text: '类型' }), h('th', { text: '状态' }), h('th', { text: '进度' }))),
+            h('tbody', {}, tasks.map((t) => h('tr', {},
+              h('td', { text: t.title }),
+              h('td', { text: t.typeLabel }),
+              h('td', { text: t.state === 'open' ? '进行中' : (t.state === 'closed' ? '已关闭' : t.state) }),
+              h('td', { text: `${t.marked || 0} / ${t.rosterN || 0}` }))))))
+        : h('div', { class: 'empty', text: '还没有纸质材料任务。' })));
+  } catch (e) {
+    mount(el, h('div', { class: 'panel' }, h('div', { class: 'empty', text: e.message || '加载失败' })));
+  }
 }
 
 /** 侧栏「待确认」角标与显隐：有 pending/submitted 草稿才显示；挂载后拉一次，之后 30 秒刷新；草稿操作后立即刷新 */
@@ -220,7 +299,7 @@ async function renderOverview(el, { me, cls }) {
   const header = h('div', { class: 'panel hero' },
     h('div', { class: 'hero-title', text: cls.name || '我的班级' }),
     h('div', { class: 'hero-meta', text: [cls.school, cls.college, cls.grade, cls.term].filter(Boolean).join(' · ') || '还没有填写学校、学院等班级信息' }),
-    h('div', { class: 'hero-meta', text: `管理员：${me.displayName}（${me.username}）` })
+    h('div', { class: 'hero-meta', text: `${me.role === 'owner' ? '超管' : '班委'}：${me.displayName}（${me.username}）` + (me.role === 'owner' ? '' : ' · 仅显示与权限对应的数据与入口') })
   );
 
   const demo = isDemo();
@@ -407,8 +486,9 @@ function renderSettings(el, { me, cls }) {
   });
   refreshTestStatus();
 
+  const owner = isOwnerStaff();
   mount(el,
-    h('div', { class: 'panel' },
+    ...(owner ? [h('div', { class: 'panel' },
       h('h2', { text: '通知设置' }),
       h('p', { class: 'desc', text: '「一键提醒未交」默认用这里的群名和「确认弹窗」里的正文，由本机 WorkBuddy 打开微信电脑版发送；在确认弹窗里把发送渠道切成「邮箱」时，改用 WorkBuddy AI 邮箱发到同学名单里的邮箱（BCC 密送）。群名必须和微信里显示的完全一致，否则 WorkBuddy 会停下来报告找不到群。' }),
       h('div', { class: 'field' },
@@ -423,17 +503,21 @@ function renderSettings(el, { me, cls }) {
       demo ? h('div', { class: 'hint', text: '演示模式只读：通知设置不可修改，也不能发送测试邮件。' }) : null,
       testMailStatus,
       h('div', { class: 'hint', text: '「发送测试邮件」会用本机 WorkBuddy 的 AI 邮箱（WorkBuddy AI 邮箱 / Agent Mail）发到上面的通知邮箱；点击后会生成一条测试通知任务并弹出确认弹窗，按弹窗提示让本机 WorkBuddy 执行即可。提醒未交同学时，在「一键提醒未交」弹窗里把发送渠道切成「邮箱」就会逐人发到名单里的同学邮箱（BCC 密送，一封邮件）。需要直连 SMTP 发件账号（发通知、信息确认等）请到「邮件通知 → 发信设置」配置；不配置时这些邮件也会走 WorkBuddy AI 邮箱逐人发送。' })
-    ),
+    )] : []),
     h('div', { class: 'panel' },
       h('h2', { text: '班级信息' }),
-      h('p', { class: 'desc', text: '当前版本这里只读展示；修改班级信息、添加多个管理员会在后续版本开放。' }),
+      h('p', { class: 'desc', text: owner
+        ? '修改班级信息、新建 / 切换 / 归档班级、管理班委账号请到「班级与账号」。'
+        : '当前是班委账号：班级信息只读；通知设置、发信配置、名单修改与账号管理由超管负责。' }),
       h('dl', { class: 'kv' },
         h('dt', { text: '学校' }), h('dd', { text: cls.school || '—' }),
         h('dt', { text: '学院' }), h('dd', { text: cls.college || '—' }),
         h('dt', { text: '年级' }), h('dd', { text: cls.grade || '—' }),
         h('dt', { text: '班级' }), h('dd', { text: cls.name || '—' }),
         h('dt', { text: '学期' }), h('dd', { text: cls.term || '—' }),
-        h('dt', { text: '当前账号' }), h('dd', { text: `${me.displayName}（${me.username}）` })
+        h('dt', { text: '当前账号' }), h('dd', { text: `${me.displayName}（${me.username}）· ${me.role === 'owner' ? '超管' : '班委'}` }),
+        owner ? null : h('dt', { text: '我的权限' }),
+        owner ? null : h('dd', { text: Object.entries(me.permissions || {}).filter(([, v]) => v).length ? '按超管授权显示对应模块（见左侧菜单）' : '暂无业务权限' })
       )
     ),
     ...writable(h('div', { class: 'panel' },

@@ -311,7 +311,7 @@ try {
   allToolTexts.push(t.text);
   ok(!t.isError && t.data.class?.name === '测试1班' && t.data.rosterCount === 5, 'get_class_info 班级名与人数');
   eq(t.data.notifyEmailConfigured, false, 'get_class_info notifyEmailConfigured=false');
-  ok(t.data.class?.school === '测试大学' && t.data.version === '0.11.4', 'get_class_info 学校与版本');
+  ok(t.data.class?.school === '测试大学' && t.data.version === '0.12.0', 'get_class_info 学校与版本');
 
   t = await bridge.callTool('get_overview');
   allToolTexts.push(t.text);
@@ -922,6 +922,255 @@ try {
   }
 
 
+  /* ===================== H. 0.12.0 多班级工作区 + 两级账号（owner 超管 / admin 班委） ===================== */
+  {
+    let r = await call(admin, 'GET', '/api/auth/me');
+    const baseRosterN = ((await call(admin, 'GET', '/api/roster')).json?.roster || []).length;
+    ok(r.status === 200 && r.json?.user?.role === 'owner', '超管 /auth/me 返回 role=owner', r.text.slice(0, 160));
+    ok(r.json?.user?.permissions && Object.values(r.json.user.permissions).every(Boolean), '超管 permissions 全部为 true');
+    ok(Array.isArray(r.json?.user?.classes) && r.json.user.classes.length === 1 && r.json.user.classes[0].isCurrent, '超管 classes 含当前班 1 个');
+    eq(r.json?.user?.mustChangePassword, false, '超管 mustChangePassword=false');
+
+    r = await call(admin, 'GET', '/api/classes');
+    ok(r.status === 200 && r.json?.classes?.length === 1 && r.json.classes[0].role === 'owner' && r.json.classes[0].rosterCount === baseRosterN, 'GET /api/classes：1 个班、owner、名单人数正确', r.text.slice(0, 400));
+    eq((await call(null, 'GET', '/api/classes')).status, 401, '未登录访问 /api/classes 返回 401');
+
+    // 新建班委账号（带明确初始密码）
+    r = await call(admin, 'POST', '/api/accounts', { username: 'weiyuan', displayName: '测试委员', password: 'Weiyuan2026!', role: 'admin' });
+    ok(r.status === 200 && r.json?.initialPassword === 'Weiyuan2026!', '超管新建班委账号，返回一次性初始密码', r.text.slice(0, 200));
+    const wyId = r.json?.account?.userId;
+    ok(wyId > 0 && r.json.account.role === 'admin' && r.json.account.mustChangePassword === true, '新账号：admin、待首次改密');
+    ok(r.json.account.permissions.material === true && r.json.account.permissions.collect === true && r.json.account.permissions.collectFiles === false
+      && r.json.account.permissions.namecheck === true && r.json.account.permissions.roster === true && r.json.account.permissions.lookup === true
+      && r.json.account.permissions.draft === true && r.json.account.permissions.treehole === false && r.json.account.permissions.feedback === false && r.json.account.permissions.mail === false,
+      '班委默认权限口径正确（可材料/收集/核查/名单/检索/草稿；原文件下载·树洞·信息确认·邮件默认关）', JSON.stringify(r.json.account.permissions));
+    eq((await call(admin, 'POST', '/api/accounts', { username: 'weiyuan', displayName: '重复', password: 'Weiyuan2026!' })).status, 409, '重复用户名新建账号返回 409');
+    eq((await call(admin, 'POST', '/api/accounts', { username: '1bad', displayName: 'x', password: 'Weiyuan2026!' })).status, 400, '非法用户名返回 400');
+    eq((await call(admin, 'POST', '/api/accounts', { username: 'weakpwd', displayName: 'x', password: '123' })).status, 400, '弱初始密码返回 400');
+
+    // 班委首次登录 → 强制改密
+    const wy = makeJar();
+    r = await call(wy, 'POST', '/api/auth/login', { username: 'weiyuan', password: 'Weiyuan2026!' });
+    ok(r.status === 200 && r.json?.mustChangePassword === true && r.json?.user?.mustChangePassword === true && r.json.user.role === 'admin', '班委初始密码登录成功，标记必须改密', r.text.slice(0, 200));
+    r = await call(wy, 'GET', '/api/overview');
+    eq(r.status, 403, '未改初始密码前，业务接口一律 403');
+    ok(/修改初始密码/.test(r.json?.error || ''), '提示先修改初始密码', r.json?.error);
+    eq((await call(wy, 'GET', '/api/auth/me')).status, 200, '未改密时 /api/auth/me 仍可用');
+    eq((await call(wy, 'POST', '/api/auth/change-password', { currentPassword: 'wrong', newPassword: 'Weiyuan2027!' })).status, 400, '改密时当前密码错误返回 400');
+    r = await call(wy, 'POST', '/api/auth/change-password', { currentPassword: 'Weiyuan2026!', newPassword: 'Weiyuan2027!' });
+    ok(r.status === 200 && r.json?.mustChangePassword === false && r.json.user.mustChangePassword === false, '首次改密成功并解除强制改密', r.text.slice(0, 200));
+    eq((await call(makeJar(), 'POST', '/api/auth/login', { username: 'weiyuan', password: 'Weiyuan2026!' })).status, 401, '初始密码改后立即失效（旧密码登录 401）');
+
+    // 班委默认权限：可看的
+    r = await call(wy, 'GET', '/api/overview');
+    ok(r.status === 200 && r.json?.role === 'admin' && r.json?.recentAudit?.length === 0 && r.json?.stats?.auditCount === 0, '班委总览：不返回审计记录', r.text.slice(0, 160));
+    r = await call(wy, 'GET', '/api/roster');
+    ok(r.status === 200 && r.json?.roster?.length === baseRosterN && Array.isArray(r.json?.imports) && r.json.imports.length === 0 && r.json.role === 'admin', '班委可看名单（与名单人数一致），不返回导入记录', r.text.slice(0, 400));
+    ok(r.json.roster.some((m) => m.email && m.phone), '本机完整版：班委可看名单邮箱与手机');
+    r = await call(wy, 'GET', '/api/lookup?q=' + encodeURIComponent('河南'));
+    ok(r.status === 200 && Array.isArray(r.json?.matches), '班委可用快捷检索');
+    r = await call(wy, 'GET', '/api/collect/tasks');
+    ok(r.status === 200 && Array.isArray(r.json?.tasks), '班委可看文档收集任务列表');
+    r = await call(wy, 'GET', `/api/collect/tasks/${collectTaskId}`);
+    ok(r.status === 200 && r.json?.task, '班委可看文档收集进度明细');
+    r = await call(wy, 'GET', '/api/material/panel');
+    ok(r.status === 200 && Array.isArray(r.json?.tasks), '班委可看纸质材料任务与进度');
+    r = await call(wy, 'GET', '/api/namecheck');
+    ok(r.status === 200 && Array.isArray(r.json?.tasks), '班委可进名单核查');
+    r = await call(wy, 'GET', '/api/agent/drafts');
+    ok(r.status === 200 && r.json?.isOwner === false, '班委草稿列表 isOwner=false');
+    r = await call(wy, 'GET', '/api/agent/status');
+    ok(r.status === 200 && r.json?.pendingApprovals === 0, '班委 /api/agent/status 正常');
+
+    // 班委默认权限：不能做的（逐项 403）
+    const denied = [
+      ['POST', '/api/collect/tasks', { title: 'x' }, '班委不能新建收集任务'],
+      ['GET', `/api/collect/tasks/${collectTaskId}/zip`, null, '班委默认不能打包导出原文件'],
+      ['POST', '/api/material/tasks', { type: 'collect', title: 'x' }, '班委不能新建纸质任务'],
+      ['POST', '/api/namecheck/tasks', { title: 'x' }, '班委不能新建名单核查任务'],
+      ['GET', '/api/treehole', null, '班委默认不能看匿名树洞'],
+      ['GET', '/api/treehole/summary', null, '班委默认不能看树洞未读数'],
+      ['GET', '/api/mail/sends', null, '班委默认不能看邮件记录'],
+      ['GET', '/api/audit', null, '班委不能看操作日志'],
+      ['GET', '/api/accounts', null, '班委不能看账号管理'],
+      ['POST', '/api/classes', { name: '非法班' }, '班委不能新建班级'],
+      ['PATCH', '/api/classes/1', { name: '改名' }, '班委不能改班级信息'],
+      ['GET', '/api/class/settings', null, '班委不能看通知设置'],
+      ['PATCH', '/api/class/settings', { wechatGroup: 'x' }, '班委不能改通知设置'],
+      ['POST', '/api/roster', { name: '新同学' }, '班委不能改名单'],
+      ['POST', '/api/roster/import/preview', { text: 'x' }, '班委不能导入名单'],
+      ['POST', '/api/lookup/rebuild', {}, '班委不能重建花名册索引'],
+      ['POST', `/api/agent/drafts/${mailDraftId}/confirm`, {}, '班委不能确认执行草稿'],
+    ];
+    for (const [method, p, body, name] of denied) {
+      r = await call(wy, method, p, body);
+      eq(r.status, 403, name);
+    }
+    r = await call(wy, 'POST', `/api/agent/drafts/${mailDraftId}/confirm`, {});
+    ok(/提交/.test(r.json?.error || ''), '班委确认草稿的 403 提示走提交审批', r.json?.error);
+
+    // 超管逐项开关班委权限（只改传进来的项，其余保持）
+    r = await call(admin, 'PATCH', `/api/accounts/${wyId}`, { permissions: { collectFiles: true, treehole: true } });
+    ok(r.status === 200 && r.json?.account?.permissions?.collectFiles === true && r.json.account.permissions.treehole === true && r.json.account.permissions.collect === true, '超管开启班委「下载原文件」「树洞」权限，其余不变', r.text.slice(0, 200));
+    ok((await call(wy, 'GET', '/api/treehole')).status === 200, '开启后班委可看树洞');
+    r = await call(wy, 'GET', `/api/collect/tasks/${collectTaskId}/zip`);
+    ok(r.status === 200, '开启后班委可打包导出收集原文件', String(r.status));
+    r = await call(admin, 'PATCH', `/api/accounts/${wyId}`, { permissions: { material: false } });
+    ok(r.status === 200 && r.json?.account?.permissions?.material === false && r.json.account.permissions.treehole === true, '单独关闭班委「纸质材料」权限（树洞保持开启）');
+    eq((await call(wy, 'GET', '/api/material/panel')).status, 403, '关闭后班委看纸质面板 403');
+    r = await call(admin, 'PATCH', `/api/accounts/${wyId}`, { permissions: { material: true } });
+    eq(r.json?.account?.permissions?.material, true, '再打开纸质材料权限');
+
+    // 角色调整：班委 ↔ 超管（权限随角色立即变化）
+    r = await call(admin, 'PATCH', `/api/accounts/${wyId}`, { role: 'owner' });
+    ok(r.status === 200 && r.json?.account?.role === 'owner' && r.json.account.roleLabel === '超管', '超管把班委提升为超管', r.text.slice(0, 160));
+    eq((await call(wy, 'GET', '/api/audit')).status, 200, '提升后原班委立即拥有超管权限（可看审计）');
+    r = await call(admin, 'PATCH', `/api/accounts/${wyId}`, { role: 'admin' });
+    ok(r.status === 200 && r.json?.account?.role === 'admin', '超管把账号降回班委');
+    eq((await call(wy, 'GET', '/api/audit')).status, 403, '降回后立即失去超管权限');
+
+    // 重置密码：一次性新密码 + 旧会话全部失效 + 再次强制改密
+    r = await call(admin, 'POST', `/api/accounts/${wyId}/reset-password`, {});
+    const newPwd = r.json?.initialPassword || '';
+    ok(r.status === 200 && newPwd.length >= 8 && newPwd !== 'Weiyuan2027!', '超管重置班委密码，返回新的一次性密码', r.text.slice(0, 120));
+    eq((await call(wy, 'GET', '/api/auth/me')).status, 401, '重置后旧会话失效（/auth/me 401）');
+    eq((await call(makeJar(), 'POST', '/api/auth/login', { username: 'weiyuan', password: 'Weiyuan2027!' })).status, 401, '重置后旧密码登录 401');
+    const wy2 = makeJar();
+    r = await call(wy2, 'POST', '/api/auth/login', { username: 'weiyuan', password: newPwd });
+    ok(r.status === 200 && r.json?.mustChangePassword === true, '用新一次性密码登录，必须再次改密', r.text.slice(0, 160));
+    r = await call(wy2, 'POST', '/api/auth/change-password', { currentPassword: newPwd, newPassword: 'Weiyuan2028!' });
+    ok(r.status === 200 && r.json?.mustChangePassword === false, '改密后可正常进入');
+
+    // 停用 / 恢复
+    r = await call(admin, 'PATCH', `/api/accounts/${wyId}`, { disabled: true });
+    ok(r.status === 200 && r.json?.account?.disabled === true, '超管停用班委账号');
+    eq((await call(wy2, 'GET', '/api/auth/me')).status, 401, '停用后该账号会话立即失效');
+    eq((await call(makeJar(), 'POST', '/api/auth/login', { username: 'weiyuan', password: 'Weiyuan2028!' })).status, 401, '停用后不能登录');
+    await call(admin, 'PATCH', `/api/accounts/${wyId}`, { disabled: false });
+    const wy3 = makeJar();
+    r = await call(wy3, 'POST', '/api/auth/login', { username: 'weiyuan', password: 'Weiyuan2028!' });
+    ok(r.status === 200 && !r.json?.mustChangePassword, '恢复后班委可正常登录');
+
+    // 超管对自己账号的保护
+    r = await call(admin, 'GET', '/api/accounts');
+    const meAcc = (r.json?.accounts || []).find((a) => a.isSelf);
+    ok(!!meAcc, '账号列表含自己（isSelf）');
+    eq((await call(admin, 'PATCH', `/api/accounts/${meAcc.userId}`, { disabled: true })).status, 400, '不能停用自己');
+    eq((await call(admin, 'PATCH', `/api/accounts/${meAcc.userId}`, { role: 'admin' })).status, 400, '不能把自己降为班委');
+    eq((await call(admin, 'DELETE', `/api/accounts/${meAcc.userId}`)).status, 400, '不能删除自己的账号');
+    eq((await call(admin, 'POST', `/api/accounts/${meAcc.userId}/reset-password`, {})).status, 400, '不能通过重置接口改自己密码（去设置里改）');
+
+    // 多班级：新建（粘贴名单）
+    r = await call(admin, 'POST', '/api/classes', {
+      name: '测试2班', school: '测试大学', grade: '2026级',
+      rosterText: 'M2026011 钱十一 qian@example.com 13900000011\nM2026012 孙十二 sun@example.com 13900000012',
+      switch: false,
+    });
+    ok(r.status === 200 && r.json?.class?.id > 1 && r.json?.roster?.added === 2 && r.json?.switched === false, '超管新建班级并导入 2 人（不切换）', r.text.slice(0, 200));
+    const class2 = r.json?.class?.id;
+    r = await call(admin, 'GET', '/api/classes');
+    ok(r.json?.classes?.length === 2 && r.json.classes.find((c) => c.id === class2)?.role === 'owner', 'GET /api/classes：2 个班且新班为 owner');
+    eq((await call(admin, 'POST', '/api/classes', { name: '测试2班', school: '测试大学' })).status, 409, '同名校同校名的新建班级返回 409');
+
+    // 切换当前班级：数据隔离
+    r = await call(admin, 'POST', '/api/auth/switch-class', { classId: class2 });
+    ok(r.status === 200 && r.json?.user?.classId === class2 && r.json?.class?.name === '测试2班', '切换当前班级到 测试2班', r.text.slice(0, 200));
+    r = await call(admin, 'GET', '/api/overview');
+    ok(r.status === 200 && r.json?.class?.id === class2 && r.json?.stats?.rosterCount === 2, '切换后总览显示 测试2班（2 人）');
+    r = await call(admin, 'GET', `/api/collect/tasks/${collectTaskId}`);
+    eq(r.status, 404, '原班（测试1班）的任务在新班不可见（404）');
+    r = await call(admin, 'GET', '/api/collect/tasks');
+    ok(r.status === 200 && r.json?.tasks?.length === 0, '新班文档收集任务列表为空');
+    r = await call(admin, 'POST', '/api/collect/tasks', { title: '二班专项收集', description: '只属于二班', deadline: null });
+    const task2Id = r.json?.task?.id;
+    ok(r.status === 200 && task2Id > 0 && r.json.task.total === 2, '在新班新建收集任务（2 人）');
+    await call(admin, 'POST', '/api/auth/switch-class', { classId: 1 });
+    eq((await call(admin, 'GET', `/api/collect/tasks/${task2Id}`)).status, 404, '切回测试1班后看不到 测试2班 的任务（404）');
+    eq((await call(admin, 'POST', '/api/auth/switch-class', { classId: 99999 })).status, 403, '切换到未授权班级返回 403');
+
+    // 把已有账号加入另一个班（辅导员 / 多班班委）
+    r = await call(admin, 'POST', `/api/classes/${class2}/members`, { username: 'weiyuan', role: 'admin' });
+    ok(r.status === 200, '把已有班委账号加入 测试2班', r.text.slice(0, 160));
+    eq((await call(admin, 'POST', `/api/classes/${class2}/members`, { username: 'weiyuan', role: 'admin' })).status, 409, '重复加入同一班级返回 409');
+    eq((await call(admin, 'POST', `/api/classes/${class2}/members`, { username: 'nobody', role: 'admin' })).status, 404, '加入不存在的账号返回 404');
+    r = await call(wy3, 'GET', '/api/classes');
+    ok(r.status === 200 && r.json?.classes?.length === 2, '班委账号可见 2 个班');
+    r = await call(wy3, 'POST', '/api/auth/switch-class', { classId: class2 });
+    ok(r.status === 200 && r.json?.user?.classId === class2 && r.json.user.role === 'admin', '班委切换到 测试2班');
+    r = await call(wy3, 'GET', '/api/roster');
+    ok(r.status === 200 && r.json?.roster?.length === 2 && r.json.roster.every((m) => m.name !== '张三'), '班委在 测试2班 只看到该班 2 人');
+    // 移出班级：会话自动回落到默认班
+    r = await call(admin, 'DELETE', `/api/classes/${class2}/members/${wyId}`);
+    ok(r.status === 200, '把班委移出 测试2班');
+    r = await call(wy3, 'GET', '/api/auth/me');
+    ok(r.status === 200 && r.json?.user?.classId === 1 && r.json.user.classes.length === 1, '被移出后班委会话自动回落到默认班（测试1班）', r.text.slice(0, 160));
+    eq((await call(wy3, 'POST', '/api/auth/switch-class', { classId: class2 })).status, 403, '被移出后不能再切换到该班');
+
+    // 按年级名单「班级」列自动分班
+    const splitText = ['姓名\t学号\t班级', '周一\tM2026021\t自动化1班', '吴二\tM2026022\t自动化1班', '郑三\tM2026023\t自动化2班', '没班级\tM2026024\t'].join('\n');
+    r = await call(admin, 'POST', '/api/classes/split-preview', { text: splitText });
+    ok(r.status === 200 && r.json?.groups?.length === 2 && r.json.total === 3 && r.json.skippedCount === 1, '分班预览：2 个班、3 人、1 行缺班级被跳过', r.text.slice(0, 240));
+    ok(r.json.groups.find((g) => g.name === '自动化1班')?.count === 2 && r.json.groups.find((g) => g.name === '自动化2班')?.count === 1, '分班预览人数正确');
+    eq((await call(admin, 'POST', '/api/classes/split-preview', { text: '姓名\t学号\n甲\tM1' })).status, 400, '缺「班级」列的分班预览返回 400');
+    r = await call(admin, 'POST', '/api/classes/split', { text: splitText });
+    ok(r.status === 200 && r.json?.created?.length === 2 && r.json.created.every((c) => c.added >= 1), '一键按班级列建 2 个班并导入名单', r.text.slice(0, 240));
+    eq((await call(admin, 'POST', '/api/classes/split', { text: splitText })).status, 409, '同名班级已存在时再次分班返回 409');
+    const auto1 = r.json.created.find((c) => c.name === '自动化1班')?.id;
+    const auto2 = r.json.created.find((c) => c.name === '自动化2班')?.id;
+    r = await call(admin, 'GET', '/api/classes');
+    ok(r.json?.classes?.length === 4, '分班后账号共管理 4 个班');
+    await call(admin, 'POST', '/api/auth/switch-class', { classId: auto1 });
+    r = await call(admin, 'GET', '/api/roster');
+    ok(r.status === 200 && r.json?.roster?.length === 2 && r.json.roster.some((m) => m.name === '周一') && r.json.roster.some((m) => m.studentNo === 'M2026022'), '自动化1班 名单：周一、吴二（学号正确）', r.text.slice(0, 200));
+
+    // 班级编辑 / 归档 / 恢复 / 默认班
+    r = await call(admin, 'PATCH', `/api/classes/${class2}`, { name: '测试2班（改）', grade: '2027级' });
+    ok(r.status === 200 && r.json?.class?.name === '测试2班（改）' && r.json.class.grade === '2027级', '修改班级信息');
+    eq((await call(admin, 'PATCH', `/api/classes/${auto1}`, { archived: true })).status, 400, '不能归档当前正在使用的班级');
+    r = await call(admin, 'PATCH', `/api/classes/${auto2}`, { archived: true });
+    ok(r.status === 200 && r.json?.class?.archived === true, '归档其他班级', r.status + ' ' + r.text.slice(0, 240));
+    r = await call(admin, 'GET', '/api/classes');
+    ok(r.json.classes.find((c) => c.id === auto2)?.archived === true, 'GET /api/classes 显示已归档标记');
+    eq((await call(admin, 'POST', '/api/auth/switch-class', { classId: auto2 })).status, 400, '不能切换到已归档的班级');
+    r = await call(admin, 'PATCH', `/api/classes/${auto2}`, { archived: false });
+    ok(r.status === 200 && r.json?.class?.archived === false, '恢复已归档的班级');
+    r = await call(admin, 'POST', `/api/classes/${class2}/default`, {});
+    ok(r.status === 200, '设为默认班级');
+    r = await call(admin, 'GET', '/api/classes');
+    ok(r.json.classes.find((c) => c.id === class2)?.isDefault === true, '默认班标记生效');
+
+    // 账号删除（只属于当前班的账号彻底删除；仅剩其一不可移出）
+    r = await call(admin, 'POST', '/api/accounts', { username: 'tempadmin', displayName: '临时账号', password: 'TempAdmin2026!', role: 'admin' });
+    const tmpId = r.json?.account?.userId;
+    ok(r.status === 200 && tmpId > 0, '新建临时账号用于删除测试');
+    r = await call(admin, 'DELETE', `/api/accounts/${tmpId}`);
+    ok(r.status === 200 && r.json?.deletedUser === true, '删除只属于当前班的账号 → 彻底删除', r.text.slice(0, 160));
+    eq((await call(makeJar(), 'POST', '/api/auth/login', { username: 'tempadmin', password: 'TempAdmin2026!' })).status, 401, '被删除账号无法登录');
+    eq((await call(admin, 'DELETE', '/api/classes/1/members/' + meAcc.userId)).status, 400, '不能把自己移出班级');
+    eq((await call(admin, 'DELETE', `/api/classes/1/members/${wyId}`)).status, 400, '不能把只属于本班的账号「移出」（应使用删除账号）');
+
+    // 把默认班切回 测试1班 并确认审计记录
+    await call(admin, 'POST', '/api/classes/1/default', {});
+    await call(admin, 'POST', '/api/auth/switch-class', { classId: 1 });
+    r = await call(admin, 'GET', '/api/audit');
+    const acts = new Set((r.json?.entries || []).map((e) => e.action));
+    ok(['account.create', 'account.update', 'account.resetPassword', 'class.update', 'auth.switchClass'].every((a) => acts.has(a)), '测试1班审计覆盖账号 / 改班级 / 切班等新动作', [...acts].join(','));
+    await call(admin, 'POST', '/api/auth/switch-class', { classId: auto2 });
+    const audit2 = await call(admin, 'GET', '/api/audit');
+    const acts2 = new Set((audit2.json?.entries || []).map((e) => e.action));
+    ok(acts2.has('class.split') && acts2.has('class.archive'), '新班审计记录含「自动分班」「归档 / 恢复」', [...acts2].join(','));
+    await call(admin, 'POST', '/api/auth/switch-class', { classId: auto1 });
+    const audit0 = await call(admin, 'GET', '/api/audit');
+    const acts0 = new Set((audit0.json?.entries || []).map((e) => e.action));
+    ok(acts0.has('class.split') && acts0.has('account.create') && acts0.has('account.delete'), '分班得到的班审计含「自动分班」与在该班做的账号新增 / 删除', [...acts0].join(','));
+    await call(admin, 'POST', '/api/auth/switch-class', { classId: class2 });
+    const audit3 = await call(admin, 'GET', '/api/audit');
+    ok((audit3.json?.entries || []).some((e) => e.action === 'class.create'), '新建班级的审计记在新班，含「新建班级」', [...new Set((audit3.json?.entries || []).map((e) => e.action))].join(','));
+    await call(admin, 'POST', '/api/auth/switch-class', { classId: 1 });
+    r = await call(admin, 'GET', '/api/overview');
+    ok(r.status === 200 && r.json?.class?.id === 1 && r.json?.stats?.rosterCount === baseRosterN, '最终切回 测试1班，原名单仍在', r.status + ' ' + r.text.slice(0, 200));
+  }
+
   /* ===================== E. 限流（300 次/分钟） ===================== */
   let hit429 = false;
   for (let i = 0; i < 330 && !hit429; i++) {
@@ -966,7 +1215,7 @@ try {
   d = await demoFetch('GET', '/?demo=1');
   ok(d.status === 200 && /Class Copilot/.test(d.text), 'DEMO_ONLY /?demo=1 返回演示首页');
   d = await demoFetch('GET', '/api/health');
-  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.11.4' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.11.4 storage=memory', d.text.slice(0, 120));
+  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.12.0' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.12.0 storage=memory', d.text.slice(0, 120));
   d = await demoFetch('GET', '/api/setup/status');
   ok(d.status === 200 && d.json?.demo === true && d.json?.initialised === true, 'DEMO_ONLY setup/status 标记 demo=true');
   ok(!fs.existsSync(demoDataDir), 'DEMO_ONLY 不创建也不读取 DATA_DIR');

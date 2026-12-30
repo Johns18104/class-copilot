@@ -16,6 +16,18 @@ function applySchema(db) {
   const jobCols = db.prepare('PRAGMA table_info(notify_jobs)').all().map((c) => c.name);
   if (!jobCols.includes('kind')) db.exec("ALTER TABLE notify_jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'remind'");
   if (!jobCols.includes('subject')) db.exec("ALTER TABLE notify_jobs ADD COLUMN subject TEXT NOT NULL DEFAULT ''");
+
+  // 老库升级（0.12.0）：多班级成员表 / 会话当前班级 / 首次登录强制改密 / 班级归档
+  const classCols = db.prepare('PRAGMA table_info(classes)').all().map((c) => c.name);
+  if (!classCols.includes('archived_at')) db.exec('ALTER TABLE classes ADD COLUMN archived_at TEXT');
+  const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!userCols.includes('must_change_password')) db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
+  const sessCols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
+  if (!sessCols.includes('class_id')) db.exec('ALTER TABLE sessions ADD COLUMN class_id INTEGER');
+  // 老库回填：每个已有账号在其默认班级里获得成员身份（超管仍是 owner，其余按普通管理员）
+  db.exec(`INSERT OR IGNORE INTO class_members (user_id, class_id, role, permissions, created_at)
+    SELECT id, class_id, CASE WHEN role = 'owner' THEN 'owner' ELSE 'admin' END, '{}', COALESCE(created_at, '')
+    FROM users`);
 }
 
 /**
