@@ -9,6 +9,7 @@ import { createMailer } from './mailer.js';
 import { createMailRoutes } from './mail-routes.js';
 import { createTreeholeRoutes } from './treehole-routes.js';
 import { createNamecheckRoutes } from './namecheck-routes.js';
+import { createAgentRoutes } from './agent-routes.js';
 
 const COOKIE_NAME = 'cc_session';
 const STUDENT_COOKIE = 'cc_stu';
@@ -307,11 +308,14 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
   const mailRoutes = createMailRoutes({ store, config, mailer, requireUser, appBase });
   const treeholeRoutes = createTreeholeRoutes({ store, mailer, requireUser, appBase });
   const namecheckRoutes = createNamecheckRoutes({ store, requireUser });
+  // 智能体接入（本机 /api/mcp + 状态接口）；演示实例里不提供 MCP
+  const agentRoutes = createAgentRoutes({ store, config, requireUser, version, demo });
 
   const handlers = {
     ...mailRoutes,
     ...treeholeRoutes,
     ...namecheckRoutes,
+    ...agentRoutes.handlers,
     'GET /api/health': async () => {
       let dbOk = false;
       try { dbOk = store.ping(); } catch { dbOk = false; }
@@ -1270,6 +1274,11 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
       ip: clientIp(req), secure: isSecure(req),
     };
     try {
+      // 本机智能体 MCP 入口：单独分流（不走 session / Origin 校验），只认本机 key + 回环来源
+      if (pathname === '/api/mcp') {
+        await agentRoutes.handleMcp(req, res);
+        return;
+      }
       // 演示模式只读：除了 GET / HEAD 一律拒绝（不解析请求体、不碰数据库、不触发任何外发）
       if (demo && req.method !== 'GET' && req.method !== 'HEAD') {
         fail(403, '演示模式只读：这里只能浏览示例数据，不能修改或发送');

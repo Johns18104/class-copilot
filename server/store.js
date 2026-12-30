@@ -45,6 +45,12 @@ export function createStore(db) {
     classCount() {
       return Number(db.prepare('SELECT COUNT(*) AS c FROM classes').get().c);
     },
+    listClasses() {
+      return db.prepare('SELECT id, name, school, college, grade, term FROM classes ORDER BY id').all();
+    },
+    getClassOwner(classId) {
+      return db.prepare("SELECT id, username, display_name AS displayName FROM users WHERE class_id = ? AND role = 'owner' ORDER BY id LIMIT 1").get(classId) || null;
+    },
     getClass(id) {
       return db.prepare('SELECT id, name, school, college, grade, term, public_id, settings, is_demo, created_at FROM classes WHERE id = ?').get(id);
     },
@@ -920,6 +926,62 @@ export function createStore(db) {
     },
     deleteNamecheckAi(classId) {
       return Number(db.prepare('DELETE FROM namecheck_ai WHERE class_id = ?').run(classId).changes);
+    },
+
+    /* ---------------- 智能体草稿（agent_drafts） ---------------- */
+    _agentDraftRow(r) {
+      if (!r) return null;
+      let payload = {};
+      try { payload = JSON.parse(r.payload || '{}') || {}; } catch { payload = {}; }
+      return {
+        id: r.id, classId: r.class_id, kind: r.kind, payload, summary: r.summary || '', status: r.status,
+        createdBy: r.created_by ?? null, createdAt: r.created_at, updatedAt: r.updated_at,
+        submittedBy: r.submitted_by ?? null, submittedAt: r.submitted_at || null,
+        approvedBy: r.approved_by ?? null, approvedAt: r.approved_at || null,
+        confirmedAt: r.confirmed_at || null,
+      };
+    },
+    createAgentDraft({ classId, kind, payload = {}, summary = '', createdBy = null, status = 'pending' }) {
+      const t = now();
+      const r = db.prepare(
+        "INSERT INTO agent_drafts (class_id, kind, payload, summary, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)"
+      ).run(classId, kind, JSON.stringify(payload || {}), String(summary || '').slice(0, 500), status, createdBy, t, t);
+      return Number(r.lastInsertRowid);
+    },
+    getAgentDraft(classId, id) {
+      return store._agentDraftRow(db.prepare('SELECT * FROM agent_drafts WHERE class_id = ? AND id = ?').get(classId, id));
+    },
+    listAgentDrafts(classId) {
+      return db.prepare('SELECT * FROM agent_drafts WHERE class_id = ? ORDER BY id DESC').all(classId).map((r) => store._agentDraftRow(r));
+    },
+    /** 草稿状态流转：只更新传入的字段；payload 传对象会序列化 */
+    updateAgentDraft(id, fields = {}) {
+      const map = {
+        status: 'status', summary: 'summary', payload: 'payload',
+        submittedBy: 'submitted_by', submittedAt: 'submitted_at',
+        approvedBy: 'approved_by', approvedAt: 'approved_at', confirmedAt: 'confirmed_at',
+      };
+      const sets = [];
+      const vals = [];
+      for (const k of Object.keys(fields)) {
+        if (!map[k]) continue;
+        sets.push(`${map[k]} = ?`);
+        vals.push(k === 'payload' ? JSON.stringify(fields[k] ?? {}) : fields[k]);
+      }
+      if (!sets.length) return 0;
+      sets.push('updated_at = ?');
+      vals.push(now(), id);
+      return Number(db.prepare(`UPDATE agent_drafts SET ${sets.join(', ')} WHERE id = ?`).run(...vals).changes);
+    },
+    countAgentDraftsByStatus(classId) {
+      const out = { pending: 0, submitted: 0, total: 0 };
+      const rows = db.prepare('SELECT status, COUNT(*) AS c FROM agent_drafts WHERE class_id = ? GROUP BY status').all(classId);
+      for (const r of rows) {
+        const c = Number(r.c);
+        out.total += c;
+        if (r.status === 'pending' || r.status === 'submitted') out[r.status] = c;
+      }
+      return out;
     },
 
     /* ---------------- 审计日志 ---------------- */

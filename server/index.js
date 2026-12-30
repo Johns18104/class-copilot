@@ -7,6 +7,7 @@ import { createStorage } from './storage.js';
 import { createLimiter } from './ratelimit.js';
 import { createApi } from './api.js';
 import { createDemoWorld } from './demo.js';
+import { readAgentKey } from './agent-routes.js';
 
 let config;
 try {
@@ -182,6 +183,9 @@ server.listen(config.port, config.host, () => {
     console.log('文件存储：本地磁盘（uploads/）');
   }
   if (demoWorld) console.log('演示模式：访问 /?demo=1 可只读浏览虚构示例数据（独立内存数据库，不影响本机真实数据）');
+  console.log(readAgentKey(config.agent.keyFile)
+    ? '本机智能体接入：已启用（MCP 入口 /api/mcp 仅本机可访问）'
+    : '本机智能体接入：未启用（运行 node scripts/install-workbuddy.mjs 可一键接入本机 WorkBuddy）');
   if (config.trustProxy) console.log('反向代理模式：已信任 X-Forwarded-For / X-Forwarded-Proto');
   if (config.host !== '127.0.0.1' && config.host !== 'localhost' && config.host !== '::1' && !config.trustProxy) {
     console.log('提示：当前监听非本机地址；如果放在 HTTPS 反向代理后面，请设置 TRUST_PROXY=1 和 APP_URL=https://你的域名');

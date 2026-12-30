@@ -63,6 +63,10 @@ export const config = {
   sessionDays: 7,
   /** 本机 WorkBuddy 执行通知任务时使用的服务地址；留空则用管理员访问页面时的地址 */
   appUrl: String(process.env.APP_URL || '').replace(/\/+$/, ''),
+  /** 本机智能体（MCP）接入：密钥文件路径（0600，不进仓库、不进日志） */
+  agent: {
+    keyFile: process.env.CC_AGENT_KEY_FILE ? path.resolve(process.env.CC_AGENT_KEY_FILE) : path.join(dataDir, 'agent.key'),
+  },
   storage: readStorageConfig(),
-  version: '0.10.2',
+  version: '0.11.0',
 };

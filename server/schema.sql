@@ -313,3 +313,22 @@ CREATE TABLE IF NOT EXISTS namecheck_ai (
   api_key    TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
+
+-- 智能体草稿（MCP 不直接写业务数据，只能写草稿，由真人在网页确认后执行）
+CREATE TABLE IF NOT EXISTS agent_drafts (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  class_id      INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  kind          TEXT NOT NULL,              -- collect_task | material_task | mail_notice | treehole_note | namecheck_batch | roster_import
+  payload       TEXT NOT NULL DEFAULT '{}',
+  summary       TEXT NOT NULL DEFAULT '',
+  status        TEXT NOT NULL DEFAULT 'pending',  -- pending（待提交人确认）| submitted（待超管审批）| confirmed | rejected | dismissed
+  created_by    INTEGER,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  submitted_by  INTEGER,
+  submitted_at  TEXT,
+  approved_by   INTEGER,
+  approved_at   TEXT,
+  confirmed_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agent_drafts_class_status ON agent_drafts(class_id, status);
