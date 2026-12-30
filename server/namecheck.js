@@ -9,6 +9,7 @@
  * 纯函数操作 task 对象（结构见 newTask），路由层负责读库、校验与审计。
  */
 import crypto from 'node:crypto';
+import { fail } from './http.js';
 
 export const NC_TITLE_MAX = 60;
 export const NC_NOTE_MAX = 60;
@@ -277,6 +278,55 @@ export function applyPresent(task, candidates, sourceLabel, nowIso) {
     matched: toMark.size,
     autoClosed,
   };
+}
+
+/**
+ * 干跑预览（不改原 task）：把候选名单在副本上跑一遍 applyPresent，返回
+ * 本次会新增核对 / 之前已核对过 / 名单外 / 待确认同名 / 录入后还差几人 / 是否自动关闭。
+ */
+export function previewPresent(task, candidates, sourceLabel, nowIso) {
+  const copy = {
+    ...task,
+    roster: (task.roster || []).map((p) => ({ ...p })),
+    checked: [...(task.checked || [])],
+    dupPending: [...(task.dupPending || [])],
+    extras: [...(task.extras || [])],
+    batches: [],
+  };
+  const result = applyPresent(copy, candidates, sourceLabel, nowIso || new Date().toISOString());
+  const total = copy.roster.length;
+  const found = copy.checked.length;
+  return {
+    result,
+    would: {
+      total,
+      foundBefore: (task.checked || []).length,
+      foundAfter: found,
+      missingAfter: Math.max(0, total - found),
+      added: result.added.length,
+      already: result.dup.length,
+      extras: result.extras.length,
+      pendingDup: result.newPending.length,
+      autoClosed: result.autoClosed,
+    },
+  };
+}
+
+/**
+ * 录入一批名单核查结果（与网页 `/present`、智能体草稿确认共用同一逻辑）：
+ * 校验任务存在且未关闭 → applyPresent → 保存任务。返回 { result, task }。
+ */
+export function applyNamecheckBatch({ store, classId, taskId, candidates, source = '文本', nowIso }) {
+  const id = Number(taskId);
+  if (!Number.isInteger(id) || id <= 0) fail(400, '需要提供核对任务编号 taskId（可先用 namecheck_summary 查看）');
+  const task = store.getNamecheckTask(classId, id);
+  if (!task) fail(404, `没有找到编号为 ${id} 的核对任务`);
+  if (task.closedAt) fail(409, `核对任务「${task.title}」已关闭，请先在名单核查页重新开启再录入`);
+  const cands = cleanCandidates(candidates);
+  if (!cands.length) fail(400, '没有识别到可核对的名字');
+  const result = applyPresent(task, cands, String(source || '文本').slice(0, 20), nowIso || store.now());
+  store.saveNamecheckTask(classId, task.id, task);
+  return { result, task };
 }
 
 /** 替换名单（Excel / 文本导入）：已核对记录按学号精确保留，否则姓名唯一时保留 */

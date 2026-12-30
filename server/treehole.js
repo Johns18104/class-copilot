@@ -12,6 +12,31 @@ export const TREEHOLE_COOLDOWN_MS = 60 * 1000;
 export const TREEHOLE_WALL_LIMIT = 200;
 export const TREEHOLE_STATUS_LABELS = { unread: '未读', read: '已读', done: '已处理' };
 
+/* ---------- 关怀分级（关键词规则：本地计算、不外发，只是提示不是心理诊断） ---------- */
+const CRISIS_RE = /(不想活|活不下去|自杀|轻生|结束生命|死了算了|伤害自己|自残|割腕|跳楼|安眠药|上吊|想死|去死|活着没意思|不想醒来)/;
+const CONCERN_RE = /(崩溃|绝望|抑郁|睡不着|失眠|焦虑|难受|想哭|压力好大|压力很大|撑不住|好累|孤独|迷茫|失恋|吵架|难过|心累|喘不过气|怀疑人生)/;
+
+/**
+ * 树洞留言关怀分级：
+ * - crisis 高度关注：出现自伤 / 轻生相关表达；
+ * - concern 留意：情绪低落、求助类表达；
+ * - normal 一般。
+ * 纯关键词匹配，可能漏判误判；只做提醒，不是心理诊断。
+ */
+export function treeholeCare(content) {
+  const s = String(content || '');
+  if (CRISIS_RE.test(s)) {
+    return {
+      level: 'crisis', label: '高度关注',
+      tip: '出现自伤/轻生相关表达，建议尽快线下关注，必要时联系辅导员或学校心理中心（仅为关键词提示，不是心理诊断）',
+    };
+  }
+  if (CONCERN_RE.test(s)) {
+    return { level: 'concern', label: '留意', tip: '情绪低落相关表达，建议找机会关心一下（仅为关键词提示，不是心理诊断）' };
+  }
+  return { level: 'normal', label: '一般', tip: '' };
+}
+
 /* ---------- 班级墙昵称：随机「形容词 + 水果」（沿用旧版词表） ---------- */
 const NICK_ADJ = ['开心的', '愤怒的', '害羞的', '打盹的', '好奇的', '圆滚滚的', '爱笑的', '发呆的',
   '冒泡的', '元气满满的', '软乎乎的', '亮晶晶的', '慢悠悠的', '蹦蹦跳跳的', '眨眼的', '毛茸茸的',

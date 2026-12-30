@@ -10,7 +10,7 @@ import { fail, readBinary } from './http.js';
 import { parseTable, buildXlsx } from './xlsx.js';
 import {
   NC_TITLE_MAX, NC_NOTE_MAX, cleanCandidates, cleanRosterList, rosterFromClass, newTaskObject, publicTask,
-  toggleCheck, applyPresent, replaceRoster, removePerson, addExtraToRoster, removeExtra, dismissDup,
+  toggleCheck, applyPresent, applyNamecheckBatch, replaceRoster, removePerson, addExtraToRoster, removeExtra, dismissDup,
   closeManual, reopen, clearStats, buildRemind, guessNameCol, guessSidCol, buildExportAOA,
   ocrSystemPrompt, ocrUserText, parseNamesJson, taskStatus, pendingDupNames, dupNamesIn,
   extractCandidatesFromText, workbuddyOcrPrompt,
@@ -206,8 +206,10 @@ export function createNamecheckRoutes({ store, requireUser }) {
       if (!candidates.length && typeof b.text === 'string') candidates = cleanCandidates(extractCandidatesFromText(b.text));
       if (!candidates.length) fail(400, '没有识别到可核对的名字');
       const source = String(b.source ?? '').trim().slice(0, 20) || '文本';
-      const result = applyPresent(task, candidates, source, store.now());
-      return { ok: true, result, task: save(u, task) };
+      const { result, task: saved } = applyNamecheckBatch({
+        store, classId: u.classId, taskId: task.id, candidates, source, nowIso: store.now(),
+      });
+      return { ok: true, result, task: publicTask(saved) };
     },
 
     'POST /api/namecheck/tasks/:id/roster/replace': async (ctx) => {

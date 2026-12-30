@@ -10,5 +10,7 @@ data/
 !.env.example
 .DS_Store
 tmp/
+dist-demo/
+dist-cloud/
 scripts/private/
 *.log

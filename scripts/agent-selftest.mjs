@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureAgentKey } from '../server/agent-routes.js';
 import { hashPassword } from '../server/security.js';
+import { treeholeCare } from '../server/treehole.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-agent-selftest-'));
@@ -109,6 +110,18 @@ async function waitHealth(timeoutMs = 15000) {
   return false;
 }
 
+async function waitHealthAt(baseUrl, timeoutMs = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    try {
+      const r = await fetch(baseUrl + '/api/health');
+      if (r.ok) return true;
+    } catch { /* retry */ }
+    await sleep(120);
+  }
+  return false;
+}
+
 class Bridge {
   constructor(env) {
     this.lines = [];
@@ -156,6 +169,7 @@ class Bridge {
 
 let server = null;
 let bridge = null;
+const extraProcs = [];
 const allToolTexts = [];
 
 try {
@@ -285,8 +299,8 @@ try {
 
   m = await bridge.send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   const toolNames = (m.result?.tools || []).map((t) => t.name).sort();
-  eq(toolNames.length, 16, 'tools/list 返回 16 个工具');
-  for (const n of ['get_class_info', 'get_overview', 'list_tasks', 'collect_progress', 'material_progress', 'mail_summary', 'who_missing', 'treehole_unread', 'namecheck_summary', 'namecheck_ocr_prompts', 'get_drafts', 'draft_collect_task', 'draft_material_task', 'draft_mail_notice', 'draft_treehole_note', 'draft_urge']) {
+  eq(toolNames.length, 17, 'tools/list 返回 17 个工具');
+  for (const n of ['get_class_info', 'get_overview', 'list_tasks', 'collect_progress', 'material_progress', 'mail_summary', 'who_missing', 'treehole_unread', 'namecheck_summary', 'namecheck_ocr_prompts', 'get_drafts', 'draft_collect_task', 'draft_material_task', 'draft_mail_notice', 'draft_treehole_note', 'draft_namecheck_batch', 'draft_urge']) {
     ok(toolNames.includes(n), '工具存在：' + n);
   }
   ok((m.result?.tools || []).every((t) => t.description && t.inputSchema && t.inputSchema.type === 'object'), '每个工具都有 description 与 object inputSchema');
@@ -296,7 +310,7 @@ try {
   allToolTexts.push(t.text);
   ok(!t.isError && t.data.class?.name === '测试1班' && t.data.rosterCount === 5, 'get_class_info 班级名与人数');
   eq(t.data.notifyEmailConfigured, false, 'get_class_info notifyEmailConfigured=false');
-  ok(t.data.class?.school === '测试大学' && t.data.version === '0.11.1', 'get_class_info 学校与版本');
+  ok(t.data.class?.school === '测试大学' && t.data.version === '0.11.2', 'get_class_info 学校与版本');
 
   t = await bridge.callTool('get_overview');
   allToolTexts.push(t.text);
@@ -383,6 +397,16 @@ try {
   const care1 = t.data.posts.find((p) => p.content.includes('焦虑'));
   const care2 = t.data.posts.find((p) => p.content.includes('开心'));
   ok(care1?.care?.level === 'concern' && care2?.care?.level === 'normal', 'treehole_unread 关怀分级：焦虑=concern、开心=normal');
+  ok(t.data.careCounts?.concern === 1 && t.data.careCounts?.normal === 1, 'treehole_unread 返回 careCounts 汇总');
+  eq(treeholeCare('真的不想活了，撑不下去').level, 'crisis', 'treeholeCare 高危词判 crisis');
+  eq(treeholeCare('最近有点焦虑，晚上睡不着').level, 'concern', 'treeholeCare 负面情绪判 concern');
+  eq(treeholeCare('今天食堂的饭挺好吃').level, 'normal', 'treeholeCare 普通内容判 normal');
+  ok(/不是心理诊断/.test(treeholeCare('想死').tip || ''), 'treeholeCare crisis 提示写明不是心理诊断');
+  // 网页管理端接口也带 care 分级（未读项显示标签用）
+  r = await call(admin, 'GET', '/api/treehole');
+  const thPosts = r.json?.posts || [];
+  ok(thPosts.find((p) => p.content.includes('焦虑'))?.care?.level === 'concern'
+    && thPosts.find((p) => p.content.includes('开心'))?.care?.level === 'normal', 'GET /api/treehole 每条留言带 care 分级');
   ok(!('note' in t.data.posts[0]), 'treehole_unread 不返回内部备注');
   t = await bridge.callTool('treehole_unread', { limit: 1 });
   allToolTexts.push(t.text);
@@ -490,6 +514,33 @@ try {
   dbTh.close();
   ok(thRow0.status === 'unread' && !thRow0.note, '草稿未确认前树洞留言未被修改');
 
+  // 名单核查录入草稿（增强 C：识图结果入草稿）
+  t = await bridge.callTool('draft_namecheck_batch', {});
+  ok(t.isError && /taskId/.test(t.text), 'draft_namecheck_batch 缺 taskId 报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_namecheck_batch', { taskId: 99999, names: ['赵六'] });
+  ok(t.isError && /99999/.test(t.text), 'draft_namecheck_batch 核对任务不存在报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_namecheck_batch', { taskId: ncId, names: [] });
+  ok(t.isError && /名字/.test(t.text), 'draft_namecheck_batch 空 names 报错');
+  allToolTexts.push(t.text);
+  t = await bridge.callTool('draft_namecheck_batch', { taskId: ncId, names: ['李四', '赵六', '孙七', '张三'] });
+  allToolTexts.push(t.text);
+  const ncDraftId = t.data?.draftId;
+  ok(!t.isError && ncDraftId > 0 && t.data.kind === 'namecheck_batch' && t.data.applied === false, 'draft_namecheck_batch 生成草稿 pending 未生效');
+  const ncSummary = t.data?.summary || '';
+  ok(/新增核对 1 人/.test(ncSummary) && /已核对过 1 人/.test(ncSummary) && /名单外 1 人/.test(ncSummary) && /待确认同名 1 个/.test(ncSummary) && /还差 1 人/.test(ncSummary), '名单核查草稿摘要：新增1 / 已核对1 / 名单外1 / 待确认同名1 / 还差1', ncSummary);
+  const dbNc0 = new DatabaseSync(TMP_DB);
+  const ncRow0 = dbNc0.prepare('SELECT checked, extras, dup_pending FROM namecheck_tasks WHERE id = ?').get(ncId);
+  dbNc0.close();
+  ok(JSON.parse(ncRow0.checked).length === 3 && JSON.parse(ncRow0.extras).length === 0, '草稿未确认前名单核查任务未被修改（已核对仍 3 人）');
+  t = await bridge.callTool('draft_namecheck_batch', { taskId: ncId, names: '钱八 M2026999\n周九' });
+  allToolTexts.push(t.text);
+  ok(!t.isError && /2 个名字/.test(t.data?.summary || '') && /名单外 2 人/.test(t.data?.summary || ''), 'draft_namecheck_batch 支持文本形式 names（逐行姓名/学号）');
+  const ncDraftId2 = t.data?.draftId;
+  r = await call(admin, 'POST', `/api/agent/drafts/${ncDraftId2}/dismiss`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'dismissed', '忽略第二张名单核查草稿');
+
   // 提醒正文（只返回文本、不落库）
   t = await bridge.callTool('draft_urge', { kind: 'collect', taskId: collectTaskId });
   allToolTexts.push(t.text);
@@ -509,13 +560,13 @@ try {
   ok(!joined.includes(agentKey), '所有工具输出不含本机 key');
 
   r = await call(admin, 'GET', '/api/agent/status');
-  ok(r.status === 200 && r.json?.enabled === true && r.json?.local === true && r.json?.toolCount === 16, 'agent/status 已启用且 16 个工具');
-  ok(r.json?.pendingDrafts === 4 && r.json?.pendingApprovals === 0, 'agent/status pendingDrafts=4 pendingApprovals=0', JSON.stringify(r.json));
+  ok(r.status === 200 && r.json?.enabled === true && r.json?.local === true && r.json?.toolCount === 17, 'agent/status 已启用且 17 个工具');
+  ok(r.json?.pendingDrafts === 5 && r.json?.pendingApprovals === 0, 'agent/status pendingDrafts=5 pendingApprovals=0', JSON.stringify(r.json));
   ok(!r.text.includes(agentKey), 'agent/status 响应不含密钥');
 
   r = await call(admin, 'GET', '/api/audit');
   const entries = r.json?.entries || [];
-  for (const name of ['get_class_info', 'get_overview', 'list_tasks', 'collect_progress', 'material_progress', 'mail_summary', 'who_missing', 'treehole_unread', 'namecheck_summary', 'namecheck_ocr_prompts', 'get_drafts', 'draft_collect_task', 'draft_material_task', 'draft_mail_notice', 'draft_treehole_note', 'draft_urge']) {
+  for (const name of ['get_class_info', 'get_overview', 'list_tasks', 'collect_progress', 'material_progress', 'mail_summary', 'who_missing', 'treehole_unread', 'namecheck_summary', 'namecheck_ocr_prompts', 'get_drafts', 'draft_collect_task', 'draft_material_task', 'draft_mail_notice', 'draft_treehole_note', 'draft_namecheck_batch', 'draft_urge']) {
     ok(entries.some((e) => e.action === 'agent.' + name), '审计存在 agent.' + name);
   }
   const agentAudit = entries.filter((e) => String(e.action).startsWith('agent.'));
@@ -593,7 +644,7 @@ try {
   r = await call(banwei, 'POST', `/api/agent/drafts/${treeholeDraftId}/submit`, {});
   ok(r.status === 200 && r.json?.draft?.status === 'submitted', '班委提交树洞备注草稿 → submitted');
   r = await call(admin, 'GET', '/api/agent/status');
-  ok(r.json?.pendingDrafts === 2 && r.json?.pendingApprovals === 2, '超管角标：待确认 2 / 待审批 2', JSON.stringify(r.json));
+  ok(r.json?.pendingDrafts === 3 && r.json?.pendingApprovals === 2, '超管角标：待确认 3 / 待审批 2', JSON.stringify(r.json));
 
   r = await call(banwei, 'POST', `/api/agent/drafts/${treeholeDraftId}/approve`, {});
   eq(r.status, 403, '班委不能批准草稿（403）');
@@ -647,6 +698,21 @@ try {
   const stQue = sts.find((x) => x.label === '缺材料');
   ok(stDai && stDai.isDone === true && stDai.color === 'blue' && stQue && stQue.isDone === false && stQue.color === 'red', '自定义状态按草稿写入（代交计入已交、缺材料不计入）');
   eq(r.json?.detail?.students?.length, 5, '纸质新任务默认全班 5 人');
+
+  // 超管确认名单核查录入草稿 → 真正写入批次（与 /present 同一逻辑，source=智能体识图）
+  r = await call(admin, 'POST', `/api/agent/drafts/${ncDraftId}/confirm`, {});
+  ok(r.status === 200 && r.json?.draft?.status === 'confirmed' && /已录入名单核查/.test(r.json?.result?.message || ''), '超管确认名单核查草稿并写入批次', r.text.slice(0, 240));
+  ok(/新增核对 1 人/.test(r.json?.result?.message || '') && /待确认同名 1 个/.test(r.json?.result?.message || '') && /还差 1 人/.test(r.json?.result?.message || ''), '确认结果显示：新增 1、待确认同名 1、还差 1', r.json?.result?.message);
+  const ncAfter = (await call(admin, 'GET', '/api/namecheck')).json?.tasks?.find((x) => x.id === ncId);
+  ok(ncAfter && ncAfter.stats?.found === 4 && ncAfter.stats?.missing === 1 && ncAfter.checked?.length === 4, '名单核查任务已核对 4/5、还差 1 人', JSON.stringify(ncAfter?.stats || {}));
+  ok((ncAfter?.extras || []).includes('孙七') && (ncAfter?.pending || []).includes('张三'), '名单外 孙七 与 待确认同名 张三 已写入');
+  const lastBatch = (ncAfter?.batches || [])[ncAfter.batches.length - 1];
+  ok(lastBatch && lastBatch.source === '智能体识图' && lastBatch.added.some((x) => x.startsWith('赵六')), '最后一条录入批次 source=智能体识图 且新增 赵六', JSON.stringify(lastBatch || {}));
+  r = await call(admin, 'POST', `/api/agent/drafts/${ncDraftId}/confirm`, {});
+  eq(r.status, 409, '已确认的名单核查草稿不能重复确认（409）');
+  r = await call(admin, 'GET', '/api/agent/drafts');
+  ok(r.status === 200 && Array.isArray(r.json?.drafts), '草稿列表接口仍正常');
+
   r = await call(admin, 'GET', '/api/agent/status');
   ok(r.json?.pendingDrafts === 0 && r.json?.pendingApprovals === 0, '全部处理完后待确认 0 / 待审批 0', JSON.stringify(r.json));
 
@@ -682,12 +748,128 @@ try {
     if (rr.status === 429) hit429 = true;
   }
   ok(hit429, '超过 300 次/分钟后返回 429');
+
+  /* ===================== F. 只读演示（DEMO_ONLY / demo-entry / /api/demo/* / make-demo-bundle） ===================== */
+  // 完整版（非演示）不提供演示接口
+  r = await call(null, 'GET', '/api/demo/openapi.json');
+  eq(r.status, 404, '完整版（非演示）不提供 /api/demo/openapi.json');
+  r = await call(null, 'POST', '/api/demo/tool', { name: 'get_overview', args: {} });
+  eq(r.status, 404, '完整版（非演示）不提供 /api/demo/tool');
+
+  const demoDataDir = path.join(tmp, 'demo-should-not-exist');
+  const demoPort = await freePort();
+  const demoBase = `http://127.0.0.1:${demoPort}`;
+  const demoProc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/demo-entry.js'], {
+    cwd: root,
+    env: { ...process.env, DATA_DIR: demoDataDir, PORT: String(demoPort), HOST: '127.0.0.1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  extraProcs.push(demoProc);
+  let demoOut = '';
+  demoProc.stdout.on('data', (d) => { demoOut += d.toString(); });
+  demoProc.stderr.on('data', (d) => { demoOut += d.toString(); });
+  ok(await waitHealthAt(demoBase), 'DEMO_ONLY 入口启动（/api/health）', demoOut.slice(-300));
+  const demoFetch = async (method, p, body) => {
+    const res = await fetch(demoBase + p, {
+      method, redirect: 'manual',
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* ignore */ }
+    return { status: res.status, json, text, location: res.headers.get('location') };
+  };
+  let d = await demoFetch('GET', '/');
+  ok(d.status === 302 && d.location === '/?demo=1', 'DEMO_ONLY 根路径 302 到 /?demo=1');
+  d = await demoFetch('GET', '/?demo=1');
+  ok(d.status === 200 && /Class Copilot/.test(d.text), 'DEMO_ONLY /?demo=1 返回演示首页');
+  d = await demoFetch('GET', '/api/health');
+  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.11.2' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.11.2 storage=memory', d.text.slice(0, 120));
+  d = await demoFetch('GET', '/api/setup/status');
+  ok(d.status === 200 && d.json?.demo === true && d.json?.initialised === true, 'DEMO_ONLY setup/status 标记 demo=true');
+  ok(!fs.existsSync(demoDataDir), 'DEMO_ONLY 不创建也不读取 DATA_DIR');
+
+  d = await demoFetch('GET', '/api/demo/openapi.json');
+  ok(d.status === 200 && /^3\.0/.test(d.json?.openapi || ''), 'openapi.json 是 OpenAPI 3.0', d.text.slice(0, 100));
+  const demoPaths = Object.keys(d.json?.paths || {});
+  ok(demoPaths.length === 12 && demoPaths.includes('/api/demo/tool/get_overview') && demoPaths.includes('/api/demo/tool/draft_preview'), 'openapi 含 12 个操作（11 只读工具 + draft_preview）', String(demoPaths.length));
+  ok(!demoPaths.some((p) => p.includes('draft_collect_task') || p.includes('draft_namecheck_batch') || p.includes('draft_material_task')), 'openapi 不暴露任何 draft_* 写草稿工具');
+  ok(Array.isArray(d.json?.servers) && d.json.servers[0]?.url === demoBase, 'openapi servers.url 指向当前演示站');
+  ok(!!d.json?.paths?.['/api/demo/tool/list_tasks']?.post?.requestBody?.content?.['application/json']?.schema?.properties?.kind, 'openapi list_tasks 带参数 schema');
+  ok(!!d.json?.paths?.['/api/demo/tool/draft_preview']?.post?.requestBody?.content?.['application/json']?.schema?.properties?.kind?.enum?.includes('collect_task'), 'openapi draft_preview 带 kind 枚举');
+  ok(!/example\.com|139000000/.test(d.text), 'openapi.json 不含邮箱手机');
+
+  d = await demoFetch('POST', '/api/demo/tool', { name: 'get_overview', args: {} });
+  ok(d.status === 200 && d.json?.ok === true && d.json.result.collect?.openTasks === 2 && d.json.result.material?.openTasks === 2 && d.json.result.treehole?.unread === 3, 'POST /api/demo/tool get_overview 返回虚构示范班概览', d.text.slice(0, 200));
+  d = await demoFetch('POST', '/api/demo/tool/treehole_unread', { limit: 3 });
+  ok(d.status === 200 && d.json?.result?.posts?.length === 3 && d.json.result.posts.every((p) => p.care && p.care.level), 'POST /api/demo/tool/treehole_unread 每条带 care 分级');
+  ok(d.json?.result?.careCounts?.concern >= 1, '演示树洞含至少 1 条「留意」示例');
+  d = await demoFetch('POST', '/api/demo/tool/draft_preview', { kind: 'collect_task', title: '收集实验报告', deadline: '2026-12-31T23:59:00+08:00', allowTypes: ['doc', 'image'], maxMb: 20 });
+  ok(d.status === 200 && d.json?.ok === true && /收集实验报告/.test(d.json?.result?.summary || '') && d.json?.result?.applied === false, 'draft_preview 收集任务只返回摘要且 applied=false', d.text.slice(0, 200));
+  d = await demoFetch('POST', '/api/demo/tool', { name: 'draft_preview', args: { kind: 'material_task', type: 'collect', title: '收体检表' } });
+  ok(d.status === 200 && /纸质材料任务/.test(d.json?.result?.summary || ''), 'draft_preview 通用入口支持纸质任务');
+  d = await demoFetch('POST', '/api/demo/tool/draft_preview', { kind: 'namecheck_batch', taskId: 1, names: ['顾言', '不存在同学'] });
+  ok(d.status === 200 && /名单核查/.test(d.json?.result?.summary || '') && /新增核对 1 人/.test(d.json?.result?.summary || '') && /名单外 1 人/.test(d.json?.result?.summary || ''), 'draft_preview 支持名单核查批次预览', d.text.slice(0, 240));
+  d = await demoFetch('POST', '/api/demo/tool/draft_preview', { kind: 'bad' });
+  eq(d.status, 400, 'draft_preview 非法 kind 返回 400');
+  d = await demoFetch('POST', '/api/demo/tool/get_drafts', {});
+  ok(d.status === 200 && d.json?.result?.count === 0, 'draft_preview 不落库（get_drafts 仍为 0）');
+  d = await demoFetch('POST', '/api/demo/tool', { name: 'draft_collect_task', args: { title: 'x' } });
+  eq(d.status, 404, '演示接口不暴露写草稿工具 draft_collect_task');
+  d = await demoFetch('POST', '/api/demo/tool', { name: 'nope' });
+  eq(d.status, 404, '演示接口未知工具返回 404');
+  d = await demoFetch('POST', '/api/collect/tasks', { title: 'x' });
+  eq(d.status, 403, 'DEMO_ONLY 下业务写接口 403');
+  d = await demoFetch('POST', '/api/mcp', { jsonrpc: '2.0', id: 1, method: 'ping' });
+  eq(d.status, 404, 'DEMO_ONLY 下 /api/mcp 返回 404');
+
+  // 限流：单独起一个 CC_DEMO_RATE_MAX=2 的演示实例
+  const rlPort = await freePort();
+  const rlBase = `http://127.0.0.1:${rlPort}`;
+  const rlProc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/demo-entry.js'], {
+    cwd: root,
+    env: { ...process.env, DATA_DIR: demoDataDir, PORT: String(rlPort), HOST: '127.0.0.1', CC_DEMO_RATE_MAX: '2' },
+    stdio: 'ignore',
+  });
+  extraProcs.push(rlProc);
+  ok(await waitHealthAt(rlBase), '演示限流测试实例启动');
+  const rlCall = async () => {
+    const res = await fetch(rlBase + '/api/demo/tool/get_overview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    return res.status;
+  };
+  const rl1 = await rlCall();
+  const rl2 = await rlCall();
+  const rl3 = await rlCall();
+  ok(rl1 === 200 && rl2 === 200 && rl3 === 429, '演示接口按 IP 限流（CC_DEMO_RATE_MAX=2 时第 3 次 429）', `${rl1}/${rl2}/${rl3}`);
+
+  // 只读演示包生成
+  const bundleDir = path.join(tmp, 'dist-demo-bundle');
+  const bundle = spawnSync(process.execPath, [path.join(root, 'scripts', 'make-demo-bundle.mjs'), '--out', bundleDir], {
+    cwd: root, encoding: 'utf8', env: { ...process.env },
+  });
+  eq(bundle.status, 0, 'make-demo-bundle.mjs 退出码 0', (bundle.stderr || bundle.stdout || '').slice(0, 300));
+  ok(fs.existsSync(path.join(bundleDir, 'server', 'demo-entry.js')) && fs.existsSync(path.join(bundleDir, 'server', 'demo-api.js')) && fs.existsSync(path.join(bundleDir, 'web', 'index.html')) && fs.existsSync(path.join(bundleDir, 'package.json')), '演示包含 demo-entry / demo-api / 前端 / package.json');
+  ok(!fs.existsSync(path.join(bundleDir, 'data')) && !fs.existsSync(path.join(bundleDir, 'uploads')) && !fs.existsSync(path.join(bundleDir, '.git')) && !fs.existsSync(path.join(bundleDir, '.workbuddy')), '演示包不含 data / uploads / .git / .workbuddy');
+  const bundleBad = [];
+  (function walkBundle(dir) {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(bundleDir, full).split(path.sep).join('/');
+      if (ent.isDirectory()) { if (['data', 'uploads', '.git', '.workbuddy', 'node_modules'].includes(ent.name)) bundleBad.push(rel); walkBundle(full); }
+      else if (/^\.env(\..*)?$/.test(ent.name) && ent.name !== '.env.example') bundleBad.push(rel);
+      else if (/\.(db|db-wal|db-shm|key|log)$/i.test(ent.name) || ent.name === '.DS_Store') bundleBad.push(rel);
+    }
+  })(bundleDir);
+  ok(bundleBad.length === 0, '演示包不含 .env / *.db / *.key / .DS_Store 等敏感或运行文件', bundleBad.slice(0, 6).join(', '));
+  ok(/node server\/demo-entry\.js/.test(bundle.stdout || ''), '演示包输出提示启动命令与发布方式');
 } catch (err) {
   failures.push('运行异常：' + (err && err.stack ? err.stack : String(err)));
   console.error(err);
 } finally {
   try { bridge && bridge.close(); } catch { /* ignore */ }
   try { server && server.child.kill(); } catch { /* ignore */ }
+  for (const p of extraProcs) { try { p.kill(); } catch { /* ignore */ } }
   await sleep(150);
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
 }

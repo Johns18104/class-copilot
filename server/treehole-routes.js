@@ -12,7 +12,7 @@ import { EMAIL_RE } from './mail.js';
 import { newSessionToken } from './security.js';
 import {
   TREEHOLE_MIN_LEN, TREEHOLE_MAX_LEN, TREEHOLE_COOLDOWN_MS, TREEHOLE_WALL_LIMIT, TREEHOLE_STATUS_LABELS,
-  genNick, normalizeTreeholeContent, validateTreeholeContent,
+  genNick, normalizeTreeholeContent, validateTreeholeContent, treeholeCare,
   treeholeMailSubject, treeholeMailPlain,
 } from './treehole.js';
 
@@ -50,6 +50,7 @@ export function createTreeholeRoutes({ store, mailer, requireUser, appBase }) {
     return {
       id: p.id, content: p.content, status: p.status, note: p.note, share: !!p.share, nick: p.nick || '',
       createdAt: p.createdAt, updatedAt: p.updatedAt,
+      care: treeholeCare(p.content),
     };
   }
 

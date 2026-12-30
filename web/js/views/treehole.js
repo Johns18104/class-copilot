@@ -31,7 +31,7 @@ export async function renderTreehole(el, { cls } = {}) {
   const hero = h('div', { class: 'panel' },
     h('div', { class: 'hero' },
       h('div', { class: 'hero-title', text: '匿名树洞' }),
-      h('div', { class: 'hero-meta', text: '同学打开下面的链接就能匿名投递，不用登录、不填姓名学号；系统不记录姓名、学号、IP 或设备信息，只保存来信内容和时间。' })
+      h('div', { class: 'hero-meta', text: '同学打开下面的链接就能匿名投递，不用登录、不填姓名学号；系统不记录姓名、学号、IP 或设备信息，只保存来信内容和时间。未读留言上的「留意 / 高度关注」标签是按关键词自动提示，不是心理诊断，最终由你判断。' })
     )
   );
 
@@ -176,17 +176,28 @@ export async function renderTreehole(el, { cls } = {}) {
 
     const delBtn = h('button', { class: 'btn btn-danger-ghost btn-sm', type: 'button' }, '删除');
     delBtn.addEventListener('click', () => delPost(p));
+    // 关怀标签：只给未读项显示；关键词分级只是提示，不是心理诊断
+    const care = p.status === 'unread' && p.care && p.care.level && p.care.level !== 'normal' ? p.care : null;
+    const careTag = care
+      ? h('span', {
+        class: `th-care-tag th-care-${care.level}`,
+        title: care.tip || '',
+        text: care.level === 'crisis' ? '高度关注' : '留意',
+      })
+      : null;
 
     return h('div', { class: 'th-post' + (p.status === 'unread' ? ' is-unread' : ''), 'data-id': String(p.id) },
       h('div', { class: 'th-post-head' },
         h('span', { class: 'th-no', text: `#${p.id}` }),
         h('span', { class: STATUS_BADGE[p.status] || 'badge', text: STATUS_LABEL[p.status] || p.status }),
+        careTag,
         h('span', { class: 'th-time', text: fmtTime(p.createdAt) }),
         h('span', { class: 'th-share-tag' + (p.share ? ' is-wall' : ''), text: statusNote(p) }),
         h('span', { class: 'th-spacer' }),
         ...writable(h('span', { class: 'th-st-btns' }, statusBtns)),
         ...writable(delBtn)
       ),
+      care && care.level === 'crisis' && care.tip ? h('div', { class: 'th-care-tip', text: care.tip }) : null,
       h('div', { class: 'th-content', text: p.content }),
       h('div', { class: 'th-note-row' }, noteInput, ...writable(noteBtn))
     );

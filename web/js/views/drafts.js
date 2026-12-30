@@ -12,6 +12,7 @@ const KIND_LABEL = {
   material_task: '新建纸质材料任务',
   mail_notice: '发送邮件通知',
   treehole_note: '树洞处理备注',
+  namecheck_batch: '名单核查录入',
 };
 const STATUS_LABEL = {
   pending: '待确认',
@@ -75,6 +76,20 @@ function paramRows(d) {
     add('留言编号', `#${p.postId}`);
     add('标记状态', p.status === 'read' ? '已读' : (p.status === 'done' ? '已处理' : ''));
     add('内部备注', p.note, 'draft-body');
+  } else if (d.kind === 'namecheck_batch') {
+    add('核对任务', `#${p.taskId}${p.title ? ' ' + p.title : ''}`);
+    const cands = Array.isArray(p.candidates) ? p.candidates : [];
+    const shown = cands.slice(0, 40).map((c) => c.name + (c.sid ? `(${c.sid})` : '')).join('、');
+    add('识别到的名字', `${cands.length} 个：${shown}${cands.length > 40 ? ' …' : ''}`, 'draft-body');
+    const pv = p.preview || {};
+    if (pv.total !== undefined) {
+      let line = `新增核对 ${pv.added || 0} 人`;
+      if (pv.already) line += `、已核对过 ${pv.already} 人`;
+      if (pv.extras) line += `、名单外 ${pv.extras} 人`;
+      if (pv.pendingDup) line += `、待确认同名 ${pv.pendingDup} 个`;
+      line += pv.autoClosed ? '；录入后全员核对完成，将自动关闭' : `；录入后还差 ${pv.missingAfter ?? '-'} 人`;
+      add('录入预览', line);
+    }
   }
   return rows;
 }
@@ -179,7 +194,7 @@ export async function renderDrafts(el, { me }) {
       h('div', { class: 'row row-between' },
         h('div', {},
           h('h2', { text: '待确认草稿' }),
-          h('p', { class: 'desc', text: '智能体（WorkBuddy）用自然语言生成的「建任务 / 发通知 / 树洞备注」只会先存成草稿放在这里，不会自动执行。请核对卡片里的每一项，确认后才会真正生效。' })
+          h('p', { class: 'desc', text: '智能体（WorkBuddy）用自然语言生成的「建任务 / 发通知 / 树洞备注 / 名单核查录入」只会先存成草稿放在这里，不会自动执行。请核对卡片里的每一项，确认后才会真正生效。' })
         ),
         h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onClick: () => load() }, '刷新')
       )

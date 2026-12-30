@@ -10,6 +10,7 @@ import { createMailRoutes } from './mail-routes.js';
 import { createTreeholeRoutes } from './treehole-routes.js';
 import { createNamecheckRoutes } from './namecheck-routes.js';
 import { createAgentRoutes } from './agent-routes.js';
+import { createDemoApiHandlers } from './demo-api.js';
 import { collectTaskInput, materialTaskInput, createMaterialTaskFromInput, parseAllowTypes, parseDeadline, parseMaxMb, parseMaterialAutoClose } from './task-input.js';
 
 const COOKIE_NAME = 'cc_session';
@@ -281,12 +282,15 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
   const namecheckRoutes = createNamecheckRoutes({ store, requireUser });
   // 智能体接入（本机 /api/mcp + 状态接口 + 草稿确认）；演示实例里不提供 MCP
   const agentRoutes = createAgentRoutes({ store, config, requireUser, version, demo, mailNotice: mailRoutes.sendNotice, appBase });
+  // 对外只读演示接口（/api/demo/openapi.json、/api/demo/tool*）：只在演示实例里挂载
+  const demoApiHandlers = demo ? createDemoApiHandlers({ tools: agentRoutes.tools, store, config, version }) : {};
 
   const handlers = {
     ...mailRoutes.handlers,
     ...treeholeRoutes,
     ...namecheckRoutes,
     ...agentRoutes.handlers,
+    ...demoApiHandlers,
     'GET /api/health': async () => {
       let dbOk = false;
       try { dbOk = store.ping(); } catch { dbOk = false; }
@@ -1233,8 +1237,11 @@ export function createApi({ store, config, limiters, storage, version, demo = fa
         await agentRoutes.handleMcp(req, res);
         return;
       }
-      // 演示模式只读：除了 GET / HEAD 一律拒绝（不解析请求体、不碰数据库、不触发任何外发）
-      if (demo && req.method !== 'GET' && req.method !== 'HEAD') {
+      // 演示模式只读：除了 GET / HEAD 一律拒绝（不解析请求体、不碰数据库、不触发任何外发）；
+      // 例外：对外只读演示接口 /api/demo/tool* 接受 POST（只调只读工具 / draft_preview，不写数据）。
+      const demoPostAllowed = demo && req.method === 'POST'
+        && (pathname === '/api/demo/tool' || /^\/api\/demo\/tool\/[a-z0-9_]+$/.test(pathname));
+      if (demo && req.method !== 'GET' && req.method !== 'HEAD' && !demoPostAllowed) {
         fail(403, '演示模式只读：这里只能浏览示例数据，不能修改或发送');
       }
       const matched = matchRoute(req.method, pathname);

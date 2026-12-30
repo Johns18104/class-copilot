@@ -10,12 +10,14 @@ import { fail } from './http.js';
 import { MATERIAL_TYPES } from './material.js';
 import { ALLOW_TYPE_LABELS, collectTaskInput, materialTaskInput, createMaterialTaskFromInput } from './task-input.js';
 import { EMAIL_RE } from './mail.js';
+import { applyNamecheckBatch, cleanCandidates, extractCandidatesFromText, previewPresent } from './namecheck.js';
 
 export const DRAFT_KINDS = {
   collect_task: '新建收集任务',
   material_task: '新建纸质材料任务',
   mail_notice: '发送邮件通知',
   treehole_note: '树洞处理备注',
+  namecheck_batch: '名单核查录入',
 };
 
 export const DRAFT_STATUS_LABELS = {
@@ -142,6 +144,28 @@ export function normalizeDraft({ kind, payload, store, classId }) {
     if (status) clean.status = status;
     return { payload: clean, summary: `树洞留言 #${postId}：${parts.join('，')}`.slice(0, 500) };
   }
+  if (kind === 'namecheck_batch') {
+    const taskId = Number(p.taskId);
+    if (!Number.isInteger(taskId) || taskId <= 0) fail(400, '需要提供核对任务编号 taskId（可先用 namecheck_summary 查看）');
+    const task = store.getNamecheckTask(classId, taskId);
+    if (!task) fail(404, `没有找到编号为 ${taskId} 的核对任务`);
+    if (task.closedAt) fail(409, `核对任务「${task.title}」已关闭，请先在名单核查页重新开启再录入`);
+    let raw = p.names !== undefined ? p.names : p.text;
+    if (typeof raw === 'string') raw = extractCandidatesFromText(raw);
+    const candidates = cleanCandidates(raw);
+    if (!candidates.length) fail(400, '没有识别到可核对的名字（请把识图结果里的姓名逐行放进 names）');
+    const { would } = previewPresent(task, candidates, '智能体识图', store.now());
+    const preview = {
+      total: would.total, foundBefore: would.foundBefore, foundAfter: would.foundAfter, missingAfter: would.missingAfter,
+      added: would.added, already: would.already, extras: would.extras, pendingDup: would.pendingDup, autoClosed: would.autoClosed,
+    };
+    let summary = `名单核查「${task.title}」录入 ${candidates.length} 个名字：新增核对 ${preview.added} 人`;
+    if (preview.already) summary += `、已核对过 ${preview.already} 人`;
+    if (preview.extras) summary += `、名单外 ${preview.extras} 人`;
+    if (preview.pendingDup) summary += `、待确认同名 ${preview.pendingDup} 个`;
+    summary += preview.autoClosed ? '；录入后全员核对完成，将自动关闭' : `；录入后还差 ${preview.missingAfter} 人`;
+    return { payload: { taskId, title: task.title, candidates, preview }, summary: summary.slice(0, 500) };
+  }
   fail(400, `不支持的草稿类型：${String(kind).slice(0, 30)}`);
 }
 
@@ -187,6 +211,19 @@ export function confirmDraft({ store, mailNotice, classId, draft, actor, baseUrl
     if (!n) fail(404, '这条树洞留言不存在或已被删除');
     store.audit(classId, actor, 'treehole.update', `处理树洞 #${p.postId}（来自智能体草稿 #${draft.id}）`);
     return { postId: p.postId, link: '#/treehole', message: `树洞留言 #${p.postId} 已更新` };
+  }
+  if (draft.kind === 'namecheck_batch') {
+    const { result, task } = applyNamecheckBatch({
+      store, classId, taskId: p.taskId, candidates: p.candidates, source: '智能体识图',
+    });
+    let msg = `已录入名单核查「${task.title}」：新增核对 ${result.added.length} 人`;
+    if (result.dup.length) msg += `、已核对过 ${result.dup.length} 人`;
+    if (result.extras.length) msg += `、名单外 ${result.extras.length} 人`;
+    if (result.newPending.length) msg += `、待确认同名 ${result.newPending.length} 个`;
+    msg += result.autoClosed
+      ? '；全员核对完成，任务已自动关闭'
+      : `；还差 ${Math.max(0, task.roster.length - task.checked.length)} 人`;
+    return { taskId: task.id, link: '#/namecheck', message: msg };
   }
   fail(400, `不支持的草稿类型：${String(draft.kind).slice(0, 30)}`);
 }

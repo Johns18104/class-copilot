@@ -1,6 +1,4 @@
 import http from 'node:http';
-import fs from 'node:fs';
-import path from 'node:path';
 import { openDb } from './db.js';
 import { createStore } from './store.js';
 import { createStorage } from './storage.js';
@@ -8,6 +6,7 @@ import { createLimiter } from './ratelimit.js';
 import { createApi } from './api.js';
 import { createDemoWorld } from './demo.js';
 import { readAgentKey } from './agent-routes.js';
+import { createStaticHandler } from './static.js';
 
 let config;
 try {
@@ -71,77 +70,16 @@ function demoCookieHeader(req, on) {
     : `${DEMO_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
 }
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.txt': 'text/plain; charset=utf-8',
-  '.woff2': 'font/woff2',
-};
-
-const SECURITY_HEADERS = {
-  'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'same-origin',
-  'X-Frame-Options': 'SAMEORIGIN',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
-};
-
-const webRoot = path.resolve(config.webDir);
-
-function serveStatic(req, res, pathname, url) {
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { Allow: 'GET, HEAD', ...SECURITY_HEADERS });
-    res.end('Method Not Allowed');
-    return;
-  }
-  let rel;
-  try {
-    rel = decodeURIComponent(pathname);
-  } catch {
-    res.writeHead(400, SECURITY_HEADERS);
-    res.end('Bad Request');
-    return;
-  }
-  if (rel === '/') rel = '/index.html';
-  let filePath = path.resolve(webRoot, '.' + rel);
-  if (filePath !== webRoot && !filePath.startsWith(webRoot + path.sep)) {
-    res.writeHead(403, SECURITY_HEADERS);
-    res.end('Forbidden');
-    return;
-  }
-  try {
-    if (fs.statSync(filePath).isDirectory()) filePath = path.join(filePath, 'index.html');
-  } catch { /* stat 失败交给下面的 404 */ }
-
-  fs.readFile(filePath, (err, buf) => {
-    if (err) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
-      res.end('Not Found');
-      return;
-    }
-    const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
-    const extra = {};
+const serveStatic = createStaticHandler({
+  webDir: config.webDir,
+  extraIndexHeaders(req, url) {
     // 首页带 ?demo=1 进入演示（写会话 cookie，后续接口与下载都自动走演示模式）；?demo=0 退出
-    if (pathname === '/' || pathname === '/index.html') {
-      const demoParam = url && url.searchParams.get('demo');
-      if (demoParam === '1' && demoWorld) extra['Set-Cookie'] = demoCookieHeader(req, true);
-      else if (demoParam === '0') extra['Set-Cookie'] = demoCookieHeader(req, false);
-    }
-    res.writeHead(200, {
-      'Content-Type': type,
-      'Content-Length': buf.length,
-      'Cache-Control': 'no-cache',
-      ...SECURITY_HEADERS,
-      ...extra,
-    });
-    res.end(req.method === 'HEAD' ? undefined : buf);
-  });
-}
+    const demoParam = url && url.searchParams.get('demo');
+    if (demoParam === '1' && demoWorld) return { 'Set-Cookie': demoCookieHeader(req, true) };
+    if (demoParam === '0') return { 'Set-Cookie': demoCookieHeader(req, false) };
+    return {};
+  },
+});
 
 const server = http.createServer((req, res) => {
   let url;
