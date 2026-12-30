@@ -2,7 +2,7 @@
 
 把 Class Copilot 的班级数据以 **MCP 工具** 的形式交给**本机** WorkBuddy（或任意支持 MCP 的客户端）：你在 WorkBuddy 里用一句话问班级事务，它调本机工具读数据来回答。**数据不出本机**，也没有任何云端依赖。
 
-> 当前版本（0.11.2）：提供 **17 个工具**——11 个只读工具 + 6 个草稿 / 文本工具。写操作（建任务、发通知、改树洞备注、名单核查录入）**不会直接执行**，只生成草稿，由真人在网页「待确认」（`#/drafts`）确认后才生效。树洞关怀分级（工具与网页共用）、识图结果入草稿（增强 C）、只读演示接口已可用；快捷检索在后续版本补齐。
+> 当前版本（0.11.3）：提供 **17 个工具**——11 个只读工具 + 6 个草稿 / 文本工具。写操作（建任务、发通知、改树洞备注、名单核查录入）**不会直接执行**，只生成草稿，由真人在网页「待确认」（`#/drafts`）确认后才生效。树洞关怀分级（工具与网页共用）、识图结果入草稿（增强 C）、只读演示接口已可用；快捷检索在后续版本补齐。
 
 ## 一条命令接入
 
@@ -121,7 +121,7 @@ WorkBuddy ──stdio──▶ mcp/index.mjs（桥）──HTTP POST /api/mcp（
 ## 对外只读演示接口（公开演示智能体用）
 
 - `node server/demo-entry.js`（`DEMO_ONLY`）：只用内存演示库（虚构示范班），不打开也不创建 `data/`、`uploads/`；`/` 跳到 `/?demo=1`，除下方演示接口外所有非 GET 请求 403，无 `/api/mcp`。
-- `node scripts/make-demo-bundle.mjs`：按 git 文件清单生成 `dist-demo/`（强制排除 `data/`、`uploads/`、`.env`、`.workbuddy/`、`*.db`、`*.key` 等），用于 WorkBuddy「发布为应用」或任意 Node 托管，启动命令 `node server/demo-entry.js`。
+- `node scripts/make-demo-bundle.mjs`：只按 git 已跟踪文件清单生成 `dist-demo/`（未提交的本地文件、`data-backup-*` 等备份目录、`data/`、`uploads/`、`.env`、`.workbuddy/`、`*.db`、`*.key` 等一律不进包），用于 WorkBuddy「发布为应用」或任意 Node 托管，启动命令 `node server/demo-entry.js`。
 - `GET /api/demo/openapi.json`：OpenAPI 3.0 描述；每个只读工具一个 `POST /api/demo/tool/<工具名>` 路径 + `draft_preview`，可直接导入扣子「自定义插件」等平台。
 - `POST /api/demo/tool`：`{ "name": "get_overview", "args": {} }` 通用入口；`POST /api/demo/tool/<工具名>` 的请求体就是 args。
 - 白名单 = 11 个只读工具 + `draft_preview`；**不开放**任何 `draft_*` 写草稿工具与业务写接口。`draft_preview` 只校验参数并返回中文摘要与预览（`applied: false`、不落库）。

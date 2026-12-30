@@ -170,6 +170,7 @@ class Bridge {
 let server = null;
 let bridge = null;
 const extraProcs = [];
+const extraCleanup = [];
 const allToolTexts = [];
 
 try {
@@ -310,7 +311,7 @@ try {
   allToolTexts.push(t.text);
   ok(!t.isError && t.data.class?.name === '测试1班' && t.data.rosterCount === 5, 'get_class_info 班级名与人数');
   eq(t.data.notifyEmailConfigured, false, 'get_class_info notifyEmailConfigured=false');
-  ok(t.data.class?.school === '测试大学' && t.data.version === '0.11.2', 'get_class_info 学校与版本');
+  ok(t.data.class?.school === '测试大学' && t.data.version === '0.11.3', 'get_class_info 学校与版本');
 
   t = await bridge.callTool('get_overview');
   allToolTexts.push(t.text);
@@ -785,7 +786,7 @@ try {
   d = await demoFetch('GET', '/?demo=1');
   ok(d.status === 200 && /Class Copilot/.test(d.text), 'DEMO_ONLY /?demo=1 返回演示首页');
   d = await demoFetch('GET', '/api/health');
-  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.11.2' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.11.2 storage=memory', d.text.slice(0, 120));
+  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.11.3' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.11.3 storage=memory', d.text.slice(0, 120));
   d = await demoFetch('GET', '/api/setup/status');
   ok(d.status === 200 && d.json?.demo === true && d.json?.initialised === true, 'DEMO_ONLY setup/status 标记 demo=true');
   ok(!fs.existsSync(demoDataDir), 'DEMO_ONLY 不创建也不读取 DATA_DIR');
@@ -843,7 +844,13 @@ try {
   const rl3 = await rlCall();
   ok(rl1 === 200 && rl2 === 200 && rl3 === 429, '演示接口按 IP 限流（CC_DEMO_RATE_MAX=2 时第 3 次 429）', `${rl1}/${rl2}/${rl3}`);
 
-  // 只读演示包生成
+  // 只读演示包生成：先在仓库里放一个未跟踪的「假备份目录」，验证绝不会被误打进包
+  const bundleDecoy = path.join(root, `data-backup-selftest-${process.pid}`);
+  extraCleanup.push(bundleDecoy);
+  fs.mkdirSync(path.join(bundleDecoy, 'uploads'), { recursive: true });
+  fs.writeFileSync(path.join(bundleDecoy, 'uploads', 'private.txt'), 'secret-selftest');
+  fs.writeFileSync(path.join(root, `.selftest-untracked-${process.pid}.txt`), 'secret-selftest');
+  extraCleanup.push(path.join(root, `.selftest-untracked-${process.pid}.txt`));
   const bundleDir = path.join(tmp, 'dist-demo-bundle');
   const bundle = spawnSync(process.execPath, [path.join(root, 'scripts', 'make-demo-bundle.mjs'), '--out', bundleDir], {
     cwd: root, encoding: 'utf8', env: { ...process.env },
@@ -851,17 +858,26 @@ try {
   eq(bundle.status, 0, 'make-demo-bundle.mjs 退出码 0', (bundle.stderr || bundle.stdout || '').slice(0, 300));
   ok(fs.existsSync(path.join(bundleDir, 'server', 'demo-entry.js')) && fs.existsSync(path.join(bundleDir, 'server', 'demo-api.js')) && fs.existsSync(path.join(bundleDir, 'web', 'index.html')) && fs.existsSync(path.join(bundleDir, 'package.json')), '演示包含 demo-entry / demo-api / 前端 / package.json');
   ok(!fs.existsSync(path.join(bundleDir, 'data')) && !fs.existsSync(path.join(bundleDir, 'uploads')) && !fs.existsSync(path.join(bundleDir, '.git')) && !fs.existsSync(path.join(bundleDir, '.workbuddy')), '演示包不含 data / uploads / .git / .workbuddy');
+  ok(!fs.existsSync(path.join(bundleDir, path.basename(bundleDecoy))) && !fs.existsSync(path.join(bundleDir, `.selftest-untracked-${process.pid}.txt`)), '演示包不包含未提交的本地文件（假备份目录 data-backup-* / 未跟踪文件不进包）');
+  const tracked = new Set(spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'buffer' }).stdout.toString('utf8').split('\0').filter(Boolean));
+  const bundleFiles = [];
   const bundleBad = [];
   (function walkBundle(dir) {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, ent.name);
       const rel = path.relative(bundleDir, full).split(path.sep).join('/');
       if (ent.isDirectory()) { if (['data', 'uploads', '.git', '.workbuddy', 'node_modules'].includes(ent.name)) bundleBad.push(rel); walkBundle(full); }
-      else if (/^\.env(\..*)?$/.test(ent.name) && ent.name !== '.env.example') bundleBad.push(rel);
-      else if (/\.(db|db-wal|db-shm|key|log)$/i.test(ent.name) || ent.name === '.DS_Store') bundleBad.push(rel);
+      else {
+        bundleFiles.push(rel);
+        if (/^\.env(\..*)?$/.test(ent.name) && ent.name !== '.env.example') bundleBad.push(rel);
+        else if (/\.(db|db-wal|db-shm|key|log)$/i.test(ent.name) || ent.name === '.DS_Store') bundleBad.push(rel);
+      }
     }
   })(bundleDir);
   ok(bundleBad.length === 0, '演示包不含 .env / *.db / *.key / .DS_Store 等敏感或运行文件', bundleBad.slice(0, 6).join(', '));
+  const untrackedInBundle = bundleFiles.filter((f) => !tracked.has(f));
+  ok(untrackedInBundle.length === 0, '演示包内每个文件都是仓库已跟踪文件（逐文件核对）', untrackedInBundle.slice(0, 6).join(', '));
+  ok(/已忽略 \d+ 个未提交的本地文件/.test(bundle.stdout || ''), '演示包输出提示忽略了未提交的本地文件', (bundle.stdout || '').slice(-200));
   ok(/node server\/demo-entry\.js/.test(bundle.stdout || ''), '演示包输出提示启动命令与发布方式');
 } catch (err) {
   failures.push('运行异常：' + (err && err.stack ? err.stack : String(err)));
@@ -871,6 +887,7 @@ try {
   try { server && server.child.kill(); } catch { /* ignore */ }
   for (const p of extraProcs) { try { p.kill(); } catch { /* ignore */ } }
   await sleep(150);
+  for (const p of extraCleanup) { try { fs.rmSync(p, { recursive: true, force: true }); } catch { /* ignore */ } }
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 

@@ -2,8 +2,9 @@
 /**
  * 生成「只读演示包」dist-demo/：用于 WorkBuddy「发布为应用」或任意静态 / Node 托管做比赛演示站。
  *
- * - 按 `git ls-files --cached --others --exclude-standard` 复制源码工作树（只含源码、文档与示例配置）；
- * - 强制排除运行数据与敏感文件：data/、uploads/、.env、.workbuddy/、.git/、*.db*、*.key、dist-*、node_modules/ 等；
+ * - 只按 `git ls-files --cached` 复制**已提交到仓库**的文件：未跟踪/未提交的本地文件一律不进包
+ *   （避免把个人备份目录、真实数据、草稿文件误打进公开演示包）；
+ * - 再强制排除运行数据与敏感文件：data/、uploads/、data-backup-20261226 这类备份目录、.env、.workbuddy/、.git/、*.db*、*.key、dist-*、node_modules/ 等；
  * - 复制后自检：必须包含 server/demo-entry.js 与 web/index.html，且输出目录里不存在被排除的文件；
  * - 演示站只用内存演示库（虚构示范班），不读不写真实数据，写操作全部被拒绝。
  *
@@ -31,14 +32,21 @@ if (outDir === path.join(root, 'server') || outDir === path.join(root, 'web') ||
 }
 
 /* ---------- 收集文件清单 ---------- */
-const ls = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+const ls = spawnSync('git', ['ls-files', '-z', '--cached'], {
   cwd: root, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer',
 });
 if (ls.error || ls.status !== 0) {
   die('需要 git（读取仓库文件清单）：' + String((ls.error && ls.error.message) || ls.stderr || '').slice(0, 200));
 }
+// 只用于提示「有多少未提交的本地文件没进包」，绝不参与打包
+const untrackedLs = spawnSync('git', ['ls-files', '-z', '--others', '--exclude-standard'], {
+  cwd: root, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer',
+});
+const untrackedCount = untrackedLs.status === 0 ? untrackedLs.stdout.toString('utf8').split('\0').filter(Boolean).length : 0;
 const relOut = path.relative(root, outDir).split(path.sep).join('/');
-const DENY_PREFIX = ['data/', 'uploads/', '.git/', '.workbuddy/', '.github/', 'node_modules/', 'dist-', 'tmp/', 'scripts/private/'];
+const DENY_PREFIX = ['.git/', '.workbuddy/', '.github/', 'node_modules/', 'dist-', 'tmp/', 'scripts/private/'];
+// data/、uploads/、data-backup-20261226/ 这类目录在任意层级都不进包（database.js 之类源码不受影响）
+const DENY_SEGMENT = /^(data([-_.].*)?|uploads|backups?)$/i;
 const DENY_NAME = /^(\.env(\..*)?|\.DS_Store|.*\.db|.*\.db-wal|.*\.db-shm|.*\.sqlite3?|.*\.key|.*\.log)$/i;
 // 开发自测脚本不进演示包（演示站不需要它，也能让演示包更精简）
 const DENY_EXACT = new Set(['scripts/agent-selftest.mjs']);
@@ -47,6 +55,7 @@ function denied(rel) {
   if (DENY_EXACT.has(rel)) return true;
   if (relOut && (rel === relOut || rel.startsWith(relOut + '/'))) return true;
   if (DENY_PREFIX.some((p) => rel.startsWith(p))) return true;
+  if (rel.split('/').some((seg) => DENY_SEGMENT.test(seg))) return true;
   if (rel.split('/').some((seg) => DENY_NAME.test(seg))) return true;
   return false;
 }
@@ -84,7 +93,7 @@ function walk(dir) {
     const full = path.join(dir, ent.name);
     const rel = path.relative(outDir, full).split(path.sep).join('/');
     if (ent.isDirectory()) {
-      if (['data', 'uploads', '.git', '.workbuddy', 'node_modules'].includes(ent.name)) bad.push(rel + '/');
+      if (['data', 'uploads', '.git', '.workbuddy', 'node_modules'].includes(ent.name) || DENY_SEGMENT.test(ent.name)) bad.push(rel + '/');
       walk(full);
     } else if (denied(rel)) {
       bad.push(rel);
@@ -99,8 +108,9 @@ for (const must of ['server/demo-entry.js', 'web/index.html', 'package.json']) {
 
 const kb = Math.max(1, Math.round(total / 1024));
 const relShown = path.relative(root, outDir) || '.';
-console.log(`只读演示包已生成：${relShown}（${picked.length} 个文件，约 ${kb} KB）`);
+console.log(`只读演示包已生成：${relShown}（${picked.length} 个文件，约 ${kb} KB，仅含已提交文件）`);
 if (skipped.length) console.log(`已排除 ${skipped.length} 个运行数据 / 敏感文件（data/、uploads/、.env、.workbuddy/、*.db、*.key 等）`);
+if (untrackedCount) console.log(`已忽略 ${untrackedCount} 个未提交的本地文件（未纳入版本管理，不会进包；新文件请先 git add 提交）`);
 console.log('');
 console.log('下一步：');
 console.log('  1) 本地预览：node server/demo-entry.js   → 打开 http://127.0.0.1:3700/?demo=1 （虚构示范班，只读）');
