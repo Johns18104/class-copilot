@@ -11,6 +11,16 @@ import { h, mount, toast, fmtTime, openModal, writable, isDemo, ownerOnly, isOwn
 
 /* ===================== 公共小工具 ===================== */
 
+function saveBlob(blob, name) {
+  const u = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = u; a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 4000);
+}
+
 function fieldMap(fields) {
   return Object.fromEntries((fields || []).map((f) => [f.key, f]));
 }
@@ -139,7 +149,7 @@ function parseTargetLabel(t, fieldDefs, types) {
 }
 
 function importModal({ fields, onDone, closeOuter }) {
-  const state = { text: '', filename: '', fileBase64: '', mode: 'incremental', mapping: null, acceptIssues: [], preview: null, choices: { changes: {}, disable: {}, add: [] }, busy: false };
+  const state = { text: '', filename: '', fileBase64: '', mode: 'incremental', mapping: null, headerRow: null, acceptIssues: [], preview: null, choices: { changes: {}, disable: {}, add: [] }, busy: false };
   // choices.add 仅在「取消勾选某些新增行」时记录集合；默认全部
   state.excludedAdd = new Set();
   const body = h('div', {});
@@ -151,11 +161,13 @@ function importModal({ fields, onDone, closeOuter }) {
     if (state.fileBase64) { payload.fileBase64 = state.fileBase64; payload.filename = state.filename; }
     else payload.text = state.text;
     if (Array.isArray(state.mapping)) payload.mapping = state.mapping;
+    if (state.headerRow) payload.headerRow = state.headerRow;
     if (state.acceptIssues.length) payload.acceptIssues = state.acceptIssues;
     state.busy = true;
     try {
       const res = await api('/api/roster/import/preview', { method: 'POST', body: payload });
       state.preview = res;
+      state.headerRow = res.headerDetection?.source === 'manual' ? res.headerRow : null;
       const nfByKey = new Map((res.newFields || []).map((f) => [f.key, f]));
       const keepNew = (t) => (t && t.kind === 'field' && nfByKey.has(t.key) && !fields.some((f) => f.key === t.key)
         ? { kind: 'field', key: t.key, newField: { label: nfByKey.get(t.key).label, type: nfByKey.get(t.key).type, options: nfByKey.get(t.key).options || [] } }
@@ -166,7 +178,18 @@ function importModal({ fields, onDone, closeOuter }) {
       state.choices = { changes: {}, disable: {} };
       renderPreview();
     } catch (e) {
+      // 手动换表头失败时回滚到当前预览正在用的表头行与列映射，并重绘让下拉框回到当前表头行
+      state.headerRow = state.preview?.headerDetection?.source === 'manual' ? state.preview.headerRow : null;
       toast(e.message || '对比失败', 'err');
+      if (state.preview) {
+        const res = state.preview;
+        const nfByKey = new Map((res.newFields || []).map((f) => [f.key, f]));
+        const keepNew = (t) => (t && t.kind === 'field' && nfByKey.has(t.key) && !fields.some((f) => f.key === t.key)
+          ? { kind: 'field', key: t.key, newField: { label: nfByKey.get(t.key).label, type: nfByKey.get(t.key).type, options: nfByKey.get(t.key).options || [] } }
+          : t);
+        state.mapping = res.columns.map((c) => ({ index: c.index, target: keepNew(c.target) })).concat(res.unknown.map((u) => ({ index: u.index, target: null })));
+        renderPreview();
+      }
     } finally { state.busy = false; }
   }
 
@@ -177,6 +200,7 @@ function importModal({ fields, onDone, closeOuter }) {
     if (state.fileBase64) { payload.fileBase64 = state.fileBase64; payload.filename = state.filename; }
     else payload.text = state.text;
     if (Array.isArray(state.mapping)) payload.mapping = state.mapping;
+    if (state.headerRow) payload.headerRow = state.headerRow;
     if (state.acceptIssues.length) payload.acceptIssues = state.acceptIssues;
     const choices = {};
     // 新增：排除掉用户取消勾选的行
@@ -238,6 +262,7 @@ function importModal({ fields, onDone, closeOuter }) {
     btn.addEventListener('click', () => {
       if (!state.fileBase64 && !state.text.trim()) { toast('请先粘贴表格内容或选择文件', 'err'); return; }
       state.mapping = null;
+      state.headerRow = null;
       callPreview();
     });
     mount(body,
@@ -280,6 +305,25 @@ function importModal({ fields, onDone, closeOuter }) {
     const parts = [];
     parts.push(h('h2', { text: '核对导入内容' }));
     parts.push(h('p', { class: 'desc', text: `模式：${pv.mode === 'overwrite' ? '覆盖（新表里没出现的人将停用）' : '增量（只新增与更新）'} · 规则版摘要：${pv.summary}` }));
+    // 表头识别结果 + 手动指定（表头上面有表名/标题行时自动跳过；识别不准可手动换一行）
+    const hd = pv.headerDetection || {};
+    const confLabel = { high: '高', medium: '中', low: '一般' }[hd.confidence] || '';
+    const detText = hd.source === 'auto'
+      ? `已自动识别第 ${pv.headerRow} 行为表头${hd.skippedRows ? `（已跳过上方 ${hd.skippedRows} 行表名/标题）` : ''}，识别到 ${hd.knownCount} 个字段名，把握：${confLabel}。`
+      : hd.source === 'manual'
+        ? `已按你手动指定的第 ${pv.headerRow} 行作为表头。`
+        : `没有识别到明显的表头行，暂按第 ${pv.headerRow} 行处理；如果不对，请在下面手动指定。`;
+    const rowSel = h('select', { class: 'roster-header-select' }, (pv.rowPreviews || []).map((rp) => h('option', { value: String(rp.row), text: `第 ${rp.row} 行：${rp.text || '（空行）'}` })));
+    rowSel.value = String(pv.headerRow || 1);
+    rowSel.addEventListener('change', () => {
+      state.mapping = null;
+      state.acceptIssues = [];
+      state.headerRow = Number(rowSel.value) || (pv.headerRow || 1);
+      callPreview();
+    });
+    parts.push(h('div', { class: 'roster-header-detect' },
+      h('div', { class: 'roster-header-detect-text', text: detText }),
+      h('label', { class: 'roster-header-detect-pick' }, h('span', { text: '表头不是这一行？手动指定：' }), rowSel)));
     parts.push(h('div', { class: 'roster-map-grid' },
       h('div', { class: 'roster-map-title', text: '列映射（改了会自动重新对比）' }),
       pv.headers.map((hd, i) => mapRow(i, hd)),
@@ -351,7 +395,7 @@ function importModal({ fields, onDone, closeOuter }) {
     const applyBtn = h('button', { class: 'btn btn-primary', type: 'button', text: `确认导入（新增 ${d.counts.added} · 变更 ${d.counts.changed}${pv.mode === 'overwrite' ? ' · 停用 ' + d.counts.missing : ''}）` });
     applyBtn.addEventListener('click', doApply);
     parts.push(h('div', { class: 'row action-row' },
-      h('button', { class: 'btn', type: 'button', text: '返回修改表格', onClick: () => { state.preview = null; state.mapping = null; state.acceptIssues = []; renderSource(); } }),
+      h('button', { class: 'btn', type: 'button', text: '返回修改表格', onClick: () => { state.preview = null; state.mapping = null; state.headerRow = null; state.acceptIssues = []; renderSource(); } }),
       applyBtn));
     mount(body, parts);
   }
@@ -361,6 +405,54 @@ function importModal({ fields, onDone, closeOuter }) {
     closeOuter = close;
     renderSource();
   });
+}
+
+/* ===================== 导出名单弹窗（仅超管） ===================== */
+
+function exportModal({ clsName, total }) {
+  let modal;
+  const fmtRadios = [
+    ['xlsx', 'Excel 工作簿（.xlsx，推荐）', '可直接用 Excel / WPS 打开继续编辑'],
+    ['csv', 'CSV 文本（.csv）', 'UTF-8 带 BOM，Excel / WPS 可直接打开，也方便导入其他系统'],
+  ].map(([v, label, desc]) => {
+    const r = h('input', { type: 'radio', name: 'roster-export-format', value: v, checked: v === 'xlsx' });
+    return h('label', { class: 'roster-import-mode' }, r, h('span', {}, h('strong', { text: label }), ' — ' + desc));
+  });
+  const inactiveChk = h('input', { type: 'checkbox' });
+  const btn = h('button', { class: 'btn btn-primary', type: 'button', text: '导出并下载' });
+  btn.addEventListener('click', async () => {
+    const picked = document.querySelector('input[name="roster-export-format"]:checked');
+    const fmt = picked && picked.value === 'csv' ? 'csv' : 'xlsx';
+    btn.disabled = true;
+    try {
+      const qs = new URLSearchParams({ format: fmt });
+      if (inactiveChk.checked) qs.set('includeInactive', '1');
+      const res = await fetch('/api/roster/export?' + qs.toString(), { credentials: 'same-origin' });
+      if (!res.ok) {
+        let msg = '导出失败';
+        try { const j = await res.json(); if (j && j.error) msg = j.error; } catch { /* ignore */ }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get('Content-Disposition') || '';
+      let fname = '';
+      const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+      if (m) { try { fname = decodeURIComponent(m[1]); } catch { /* ignore */ } }
+      if (!fname) fname = `班级名单.${fmt}`;
+      saveBlob(blob, fname);
+      toast('已导出：' + fname);
+      modal.close();
+    } catch (e) {
+      toast(e.message || '导出失败', 'err');
+    } finally { btn.disabled = false; }
+  });
+  const body = h('div', {},
+    h('h2', { text: '导出班级名单' }),
+    h('p', { class: 'desc', text: `导出当前在册的 ${total} 位同学（${clsName || '本班'}）：序号、学号、姓名、已启用的扩展字段、邮箱、手机。文件里含邮箱、手机等个人信息，请只用于班级事务、妥善保管。` }),
+    h('div', { class: 'roster-import-modes' }, fmtRadios),
+    h('label', { class: 'roster-import-mode' }, inactiveChk, h('span', {}, h('strong', { text: '包含已停用成员' }), ' — 多一列「状态」，会一并导出已停用的同学')),
+    h('div', { class: 'row action-row' }, h('button', { class: 'btn', type: 'button', text: '取消', onClick: () => modal.close() }), btn));
+  modal = openModal((el) => { el.appendChild(body); });
 }
 
 /* ===================== 同学卡片弹窗 ===================== */
@@ -495,6 +587,7 @@ export async function renderRoster(el, { cls } = {}) {
       h('button', { class: 'btn btn-sm', type: 'button', text: '字段设置', onClick: () => fieldsModal({ fields: d.fields, onChanged: () => load() }) }),
       h('button', { class: 'btn btn-sm', type: 'button', text: '添加成员', onClick: () => memberFieldsModal({ member: null, fields: d.fields, onSaved: load }) }),
       h('button', { class: 'btn btn-primary btn-sm', type: 'button', text: '导入表格', onClick: () => importModal({ fields: d.fields, onDone: load }) }),
+      h('button', { class: 'btn btn-sm', type: 'button', text: '导出名单', onClick: () => exportModal({ clsName: cls?.name || '', total: d.roster.length }) }),
     ];
     const importRows = (d.imports || []).map((im) => {
       const c = im.counts || {};

@@ -181,8 +181,11 @@ export function parseXlsx(buf) {
 export function parseCsv(text) {
   let s = String(text || '');
   if (s.charCodeAt(0) === 0xfeff) s = s.slice(1);
-  const firstLine = s.split(/\r?\n/)[0] || '';
-  const delim = (firstLine.includes('\t') && !firstLine.includes(',')) ? '\t' : ',';
+  // 分隔符看前 20 个非空行：表格上方可能有表名/标题行（不含分隔符），不能只看第一行
+  const sampleLines = s.split(/\r?\n/).slice(0, 20).filter((l) => l.trim());
+  const tabLines = sampleLines.filter((l) => l.includes('\t')).length;
+  const commaLines = sampleLines.filter((l) => l.includes(',')).length;
+  const delim = tabLines > 0 && tabLines >= commaLines ? '\t' : ',';
   const rows = [];
   let row = [];
   let cur = '';
@@ -216,7 +219,8 @@ export function parseCsv(text) {
 function finalizeTable(rows, sheetName) {
   const headers = (rows[0] || []).map((h, i) => String(h).trim() || `列${i + 1}`);
   const dataRows = rows.slice(1);
-  return { sheetName, headers, dataRows };
+  // rawRows 保留原表（含表头前的表名/标题行），供名单导入自动识别真正的表头行；其它调用方无需关心
+  return { sheetName, headers, dataRows, rawRows: rows };
 }
 
 /** 按文件名解析上传的表格（.xlsx / .xlsm / .csv；.xls 不支持） */

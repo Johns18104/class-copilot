@@ -21,7 +21,7 @@ export function normalizePhone(raw) {
 }
 
 /** 由已映射的列从表格数据生成待导入行；未知列可经 newFields 作为新字段加入 */
-export function buildIncoming({ headers, dataRows, mapping, fieldDefs, wantNewFields = [] }) {
+export function buildIncoming({ headers, dataRows, mapping, fieldDefs, wantNewFields = [], firstDataLine = 2 }) {
   const auto = mapHeaders(headers, fieldDefs);
   let cols = auto.columns;
   let unknown = auto.unknown;
@@ -89,7 +89,7 @@ export function buildIncoming({ headers, dataRows, mapping, fieldDefs, wantNewFi
   const defMap = new Map(defs.map((f) => [f.key, f]));
   const rows = [];
   (dataRows || []).forEach((cells, ri) => {
-    const line = ri + 2; // 表头占第 1 行
+    const line = firstDataLine + ri; // 默认表头在第 1 行，首条数据第 2 行；表头前有标题行时由调用方传入
     const row = { line, name: '', studentNo: '', email: '', phone: '', fields: {} };
     let empty = true;
     for (const c of cols) {

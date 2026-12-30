@@ -3,9 +3,9 @@
  * 隐私：检索接口与导入对比都不对外暴露邮箱/手机以外的更多信息；智能体工具层另外脱敏。
  */
 import { fail, readBinary } from './http.js';
-import { parseTable, parseCsv } from './xlsx.js';
+import { parseTable, parseCsv, buildXlsx } from './xlsx.js';
 import {
-  FIELD_TYPES, FIELD_KEY_RE, cleanFieldLabel, parseOptions, newFieldKey, isBuiltinField, normalizeFieldValue,
+  FIELD_TYPES, FIELD_KEY_RE, cleanFieldLabel, parseOptions, newFieldKey, isBuiltinField, normalizeFieldValue, detectHeaderRow,
 } from './roster-meta.js';
 import { searchStudents } from './lookup.js';
 import { buildIncoming, diffRoster, summarizeDiff, applyRosterImport, undoRosterImport, normalizePhone } from './roster-import.js';
@@ -47,6 +47,55 @@ export function createRosterRoutes({ store, requireUser, lookupDataDir = '' }) {
     types: FIELD_TYPES,
   });
 
+  /**
+   * 从原始表格确定表头行（表头前可能有 1 行或多行表名 / 制表人 / 日期等标题行）：
+   * - 默认自动识别（detectHeaderRow，纯规则、可复现）；
+   * - 请求里带 headerRow（1 基行号）时按用户手动指定；
+   * - 返回表头、数据行、首条数据对应的表格行号，以及给界面展示的识别结果和前 15 行预览。
+   */
+  function prepareImportTable(table, defs, headerRowParam) {
+    const raw = Array.isArray(table?.rawRows) && table.rawRows.length ? table.rawRows : null;
+    if (!raw) {
+      const rowPreviews = [{ row: 1, text: (table.headers || []).join(' | ').slice(0, 90) }];
+      return {
+        headers: table.headers, dataRows: table.dataRows, firstDataLine: 2, rowPreviews,
+        detection: { row: 1, source: 'fallback', confidence: 'none', skippedRows: 0, knownCount: 0 },
+      };
+    }
+    const det = detectHeaderRow(raw, defs);
+    let idx = det.index;
+    let source = det.detected ? 'auto' : 'fallback';
+    if (headerRowParam !== undefined && headerRowParam !== null && headerRowParam !== '') {
+      const n = Number(headerRowParam);
+      if (!Number.isInteger(n) || n < 1 || n > raw.length) fail(400, `表头行号超出范围（表格共 ${raw.length} 行，表头行号应在 1–${raw.length} 之间）`);
+      idx = n - 1;
+      source = 'manual';
+    }
+    const headers = (raw[idx] || []).map((h, i) => String(h ?? '').trim() || `列${i + 1}`);
+    const dataRows = raw.slice(idx + 1);
+    const previewLimit = Math.min(raw.length, Math.max(12, idx + 5));
+    const rowPreviews = raw.slice(0, previewLimit).map((r, i) => ({
+      row: i + 1,
+      text: r.map((x) => String(x ?? '').trim()).filter(Boolean).join(' | ').slice(0, 90),
+    }));
+    return {
+      headers, dataRows, firstDataLine: idx + 2, rowPreviews,
+      detection: {
+        row: idx + 1,
+        source,
+        confidence: source === 'manual' ? 'manual' : det.confidence,
+        skippedRows: idx,
+        knownCount: source === 'manual' ? 0 : det.knownCount,
+        autoRow: det.detected ? det.index + 1 : null,
+      },
+    };
+  }
+
+  function requireNameColumn(inc, detection) {
+    const hasName = inc.columns.some((c) => c.target.kind === 'fixed' && c.target.field === 'name');
+    if (!hasName) fail(400, `第 ${detection.row} 行表头里没有找到「姓名」列，请检查表头或手动指定表头行`);
+  }
+
   function validateFieldValue(def, value) {
     const v = normalizeFieldValue(def.type, value);
     if (!v) return '';
@@ -59,6 +108,55 @@ export function createRosterRoutes({ store, requireUser, lookupDataDir = '' }) {
   }
 
   return {
+    /* ================= 导出名单（仅超管） ================= */
+    'GET /api/roster/export': async (ctx) => {
+      const u = requireUser(ctx);
+      if (u.role !== 'owner') fail(403, '只有超管可以导出班级名单');
+      const q = ctx.url.searchParams;
+      const fmtRaw = String(q.get('format') || 'csv').trim().toLowerCase();
+      const fmt = fmtRaw === 'csv' ? 'csv' : (fmtRaw === 'xlsx' || fmtRaw === 'excel' ? 'xlsx' : '');
+      if (!fmt) fail(400, '导出格式只支持 csv 或 xlsx');
+      const includeInactive = q.get('includeInactive') === '1' || q.get('includeInactive') === 'true';
+      const fields = store.listRosterFields(u.classId, { includeDisabled: false });
+      const roster = store.listRosterFull(u.classId, { includeInactive });
+      if (!roster.length) fail(400, '名单还是空的，没有可导出的内容');
+      const header = ['序号', '学号', '姓名', ...fields.map((f) => f.label), '邮箱', '手机', ...(includeInactive ? ['状态'] : [])];
+      const aoa = [header, ...roster.map((m, i) => [
+        i + 1, m.studentNo || '', m.name, ...fields.map((f) => m.fields?.[f.key] || ''), m.email || '', m.phone || '',
+        ...(includeInactive ? [m.active ? '在册' : '已停用'] : []),
+      ])];
+      const cls = store.getClass(u.classId);
+      const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const classTag = String(cls?.name || '班级').replace(/[\\/:*?"<>|\r\n]/g, '_').trim().slice(0, 40) || '班级';
+      const dlName = `${classTag}_班级名单_${dateTag}.${fmt}`;
+      store.audit(u.classId, actorOf(u), 'roster.export', `导出班级名单（${fmt.toUpperCase()}，${includeInactive ? '含已停用成员' : '仅展示在册'}，共 ${roster.length} 人）`);
+      if (fmt === 'xlsx') {
+        const buf = buildXlsx({ sheetName: '班级名单', aoa });
+        return {
+          __raw: true, status: 200,
+          headers: {
+            'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition': `attachment; filename="class-roster.xlsx"; filename*=UTF-8''${encodeURIComponent(dlName)}`,
+          },
+          body: buf,
+        };
+      }
+      const esc = (v) => {
+        let s = String(v == null ? '' : v);
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // 防 CSV 公式注入
+        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const csv = '\ufeff' + aoa.map((r) => r.map(esc).join(',')).join('\r\n') + '\r\n';
+      return {
+        __raw: true, status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="class-roster.csv"; filename*=UTF-8''${encodeURIComponent(dlName)}`,
+        },
+        body: Buffer.from(csv, 'utf8'),
+      };
+    },
+
     /* ================= 名单（扩展版） ================= */
     'GET /api/roster': async (ctx) => {
       const u = requireUser(ctx);
@@ -273,14 +371,18 @@ export function createRosterRoutes({ store, requireUser, lookupDataDir = '' }) {
       const table = await parseImportTable(ctx);
       const b = ctx.body || {};
       const defs = store.listRosterFields(u.classId, { includeDisabled: true });
-      const inc = buildIncoming({ headers: table.headers, dataRows: table.dataRows, mapping: Array.isArray(b.mapping) ? b.mapping : undefined, fieldDefs: defs });
-      if (!inc.rows.length) fail(400, '没有识别到可导入的数据行（第一行要写表头，至少包含「姓名」列）');
+      const prepared = prepareImportTable(table, defs, b.headerRow);
+      const inc = buildIncoming({ headers: prepared.headers, dataRows: prepared.dataRows, mapping: Array.isArray(b.mapping) ? b.mapping : undefined, fieldDefs: defs, firstDataLine: prepared.firstDataLine });
+      requireNameColumn(inc, prepared.detection);
+      if (!inc.rows.length) fail(400, '没有识别到可导入的数据行（表头行下方没有数据）');
       const mode = b.mode === 'overwrite' ? 'overwrite' : 'incremental';
       const current = store.listRosterFull(u.classId, { includeInactive: true });
       const diff = diffRoster({ current, fieldDefs: inc.fieldDefs, incoming: inc.rows, mode, acceptIssues: Array.isArray(b.acceptIssues) ? b.acceptIssues : [] });
       return {
-        ok: true, headers: table.headers, columns: inc.columns, unknown: inc.unknown, newFields: inc.newFields,
-        mode, diff, summary: summarizeDiff(diff), sampleRows: table.dataRows.slice(0, 3), totalRows: table.dataRows.length,
+        ok: true, headers: prepared.headers, columns: inc.columns, unknown: inc.unknown, newFields: inc.newFields,
+        mode, diff, summary: summarizeDiff(diff), sampleRows: prepared.dataRows.slice(0, 3), totalRows: prepared.dataRows.length,
+        headerRow: prepared.detection.row, headerDetection: prepared.detection, rowPreviews: prepared.rowPreviews,
+        totalTableRows: Array.isArray(table.rawRows) ? table.rawRows.length : prepared.dataRows.length + 1,
       };
     },
 
@@ -289,7 +391,9 @@ export function createRosterRoutes({ store, requireUser, lookupDataDir = '' }) {
       const table = await parseImportTable(ctx);
       const b = ctx.body || {};
       const defs = store.listRosterFields(u.classId, { includeDisabled: true });
-      const inc = buildIncoming({ headers: table.headers, dataRows: table.dataRows, mapping: Array.isArray(b.mapping) ? b.mapping : undefined, fieldDefs: defs });
+      const prepared = prepareImportTable(table, defs, b.headerRow);
+      const inc = buildIncoming({ headers: prepared.headers, dataRows: prepared.dataRows, mapping: Array.isArray(b.mapping) ? b.mapping : undefined, fieldDefs: defs, firstDataLine: prepared.firstDataLine });
+      requireNameColumn(inc, prepared.detection);
       if (!inc.rows.length) fail(400, '没有识别到可导入的数据行');
       const mode = b.mode === 'overwrite' ? 'overwrite' : 'incremental';
       const out = applyRosterImport({

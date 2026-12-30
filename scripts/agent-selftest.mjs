@@ -28,6 +28,7 @@ import { treeholeCare, treeholeMailHtml } from '../server/treehole.js';
 import { MAIL_FROM_NAME, mailFooterText, mailBrandFooterText } from '../server/mail.js';
 import { mailFooter } from '../server/notify.js';
 import { buildMessage } from '../server/smtp.js';
+import { parseXlsx, buildXlsx } from '../server/xlsx.js';
 
 const smtpFixture = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'testdata', 'smtp-test-cert.json'), 'utf8'));
 
@@ -395,7 +396,7 @@ try {
   allToolTexts.push(t.text);
   ok(!t.isError && t.data.class?.name === '测试1班' && t.data.rosterCount === 5, 'get_class_info 班级名与人数');
   eq(t.data.notifyEmailConfigured, false, 'get_class_info notifyEmailConfigured=false');
-  ok(t.data.class?.school === '测试大学' && t.data.version === '0.13.2', 'get_class_info 学校与版本');
+  ok(t.data.class?.school === '测试大学' && t.data.version === '0.13.3', 'get_class_info 学校与版本');
 
   t = await bridge.callTool('get_overview');
   allToolTexts.push(t.text);
@@ -1057,6 +1058,100 @@ try {
     const zhao2 = after.json.roster.find((m) => m.studentNo === 'M2026004');
     ok(after.json.roster.length === 6 && !after.json.roster.some((m) => m.name === '孙九') && !zhao2.fields.dorm && !after.json.fields.some((f) => f.key === 'f_int001'), '撤销后：新增成员移除、赵六字段恢复、新字段删除');
 
+    // 0.13.3 表头自动识别（表名/标题行在前）+ 手动指定表头行 + 行号对齐
+    {
+      const titledText = [
+        '2026级专硕4班学生信息登记表',
+        '填表说明：请如实填写，带 * 为必填项',
+        '学生姓名\t学号（必填）\t宿舍\t手机号码\t兴趣爱好',
+        '李四\tM2026002\t1号楼205\t13900000002\t篮球',
+        '新同学\tM2026011\t2号楼101\t13900000011\t音乐',
+      ].join('\n');
+      rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'incremental', text: titledText });
+      ok(rr.status === 200 && rr.json?.headerRow === 3 && rr.json?.headerDetection?.source === 'auto' && rr.json.headerDetection.skippedRows === 2 && rr.json.headerDetection.confidence === 'high', '表头识别：跳过上方 2 行表名/说明，自动定位第 3 行（把握高）', rr.text.slice(0, 280));
+      ok(rr.json?.headers?.[0] === '学生姓名' && rr.json.columns?.some((c) => c.target.kind === 'fixed' && c.target.field === 'name') && rr.json.columns?.some((c) => c.target.kind === 'fixed' && c.target.field === 'studentNo') && rr.json.columns?.some((c) => c.target.kind === 'fixed' && c.target.field === 'phone'), '带修饰的表头（学生姓名 / 学号（必填） / 手机号码）正确映射', JSON.stringify(rr.json?.columns || []).slice(0, 260));
+      ok(rr.json.diff.counts.added === 1 && rr.json.diff.counts.changed === 1 && rr.json.diff.added[0].name === '新同学' && rr.json.diff.added[0].line === 5, '标题行不算数据；首条数据行号为 4，新增行号对齐为 5', JSON.stringify(rr.json.diff.added.slice(0, 1)));
+      ok(rr.json.diff.changed.some((c) => c.name === '李四' && c.changes.some((x) => x.key === 'dorm' && x.from === '1号楼202' && x.to === '1号楼205')), '表头偏移后字段变更仍正确（李四 宿舍）');
+      ok(rr.json.rowPreviews?.length >= 5 && rr.json.rowPreviews[2].row === 3, '返回前几行预览供界面手动指定表头');
+
+      // 手动指定表头行：选第 1 行（标题行）→ 400 且提示清楚
+      rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'incremental', text: titledText, headerRow: 1 });
+      ok(rr.status === 400 && /第 1 行表头里没有找到「姓名」列/.test(rr.json?.error || ''), '手动指定错误的表头行 → 400 并提示该行缺「姓名」列', rr.text.slice(0, 180));
+      rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'incremental', text: titledText, headerRow: 0 });
+      ok(rr.status === 400 && /表头行号超出范围/.test(rr.json?.error || ''), '表头行号 0 → 400 超出范围', rr.text.slice(0, 160));
+      rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'incremental', text: titledText, headerRow: 99 });
+      ok(rr.status === 400 && /表头行号超出范围/.test(rr.json?.error || ''), '表头行号 99 → 400 超出范围', rr.text.slice(0, 160));
+      rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'incremental', text: titledText, headerRow: 2 });
+      ok(rr.status === 400 && /第 2 行表头里没有找到「姓名」列/.test(rr.json?.error || ''), '手动指定第 2 行（说明行）→ 400 提示缺「姓名」列', rr.text.slice(0, 160));
+
+      // 无表头数据行：不盲猜、不写入，返回 400
+      rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'incremental', text: '张三\tM2026001\n李四\tM2026002' });
+      ok(rr.status === 400 && /姓名/.test(rr.json?.error || ''), '没有表头的纯数据表 → 400 提示缺「姓名」列（不盲猜）', rr.text.slice(0, 180));
+
+      // 手动指定正确表头行后应用，写入后撤销
+      rr = await call(admin, 'POST', '/api/roster/import/apply', { mode: 'incremental', text: titledText, headerRow: 3 });
+      ok(rr.status === 200 && rr.json?.counts?.added === 1 && rr.json?.counts?.updated === 1, '按指定表头行应用导入：新增 1、修改 1', rr.text.slice(0, 200));
+      let expR = await call(admin, 'GET', '/api/roster');
+      const newMate = expR.json.roster.find((m) => m.name === '新同学');
+      ok(newMate && newMate.studentNo === 'M2026011' && newMate.phone === '13900000011' && newMate.fields.dorm === '2号楼101' && expR.json.roster.find((m) => m.id === liId).fields.dorm === '1号楼205', '偏移表头导入的数据正确（新同学写入 / 李四宿舍更新为 1号楼205）');
+      await call(admin, 'POST', `/api/roster/imports/${rr.json.importId}/undo`, {});
+      expR = await call(admin, 'GET', '/api/roster');
+      ok(!expR.json.roster.some((m) => m.name === '新同学') && expR.json.roster.length === 6, '撤销偏移表头导入后恢复原名单');
+
+      // XLSX 文件同样识别标题行（上传路径走 parseXlsx → rawRows）
+      const xrb = buildXlsx({ sheetName: '名单', aoa: [['2026级学生名单'], ['姓名', '学号', '宿舍'], ['表格新同学', 'M2026012', '5号楼501']] });
+      rr = await call(admin, 'POST', '/api/roster/import/preview', { mode: 'incremental', filename: '带标题.xlsx', fileBase64: xrb.toString('base64') });
+      ok(rr.status === 200 && rr.json?.headerRow === 2 && rr.json?.headerDetection?.source === 'auto' && rr.json.diff.added?.some((a) => a.name === '表格新同学' && a.line === 3), '上传 XLSX：自动跳过第 1 行表名，第 2 行作表头（新增行号 3）', rr.text.slice(0, 240));
+    }
+
+    // 0.13.3 超管导出名单（CSV / XLSX、含停用成员、权限）
+    {
+      let er = await call(null, 'GET', '/api/roster/export?format=csv');
+      eq(er.status, 401, '未登录不能导出名单');
+      er = await call(banwei, 'GET', '/api/roster/export?format=csv');
+      eq(er.status, 403, '班委（普通管理员）不能导出班级名单（403）');
+      er = await call(admin, 'GET', '/api/roster/export?format=pdf');
+      eq(er.status, 400, '不支持的导出格式返回 400');
+
+      const rosterNow = (await call(admin, 'GET', '/api/roster')).json;
+      const enabledFields = rosterNow.fields.filter((f) => f.enabled);
+      const expectedHead = ['序号', '学号', '姓名', ...enabledFields.map((f) => f.label), '邮箱', '手机'];
+
+      const csvResp = await fetch(base + '/api/roster/export?format=csv', { headers: { Cookie: admin.cookie } });
+      const csvRaw = Buffer.from(await csvResp.arrayBuffer());
+      const csvStr = csvRaw.toString('utf8');
+      const csvLines = csvStr.replace(/^\ufeff/, '').trim().split('\r\n');
+      ok(csvResp.status === 200 && /text\/csv/.test(csvResp.headers.get('content-type') || '') && csvRaw[0] === 0xef && csvRaw[1] === 0xbb && csvRaw[2] === 0xbf, '导出 CSV：200、text/csv、带 UTF-8 BOM', JSON.stringify(csvRaw.subarray(0, 6)));
+      ok(csvLines[0].split(',').join('|') === expectedHead.join('|'), '导出 CSV 表头：序号/学号/姓名/已启用字段/邮箱/手机', csvLines[0]);
+      ok(csvLines.length === rosterNow.roster.length + 1 && csvLines.slice(1).some((l) => l.includes('@example.com')), '导出 CSV 行数=在册人数+表头且含邮箱', `rows=${csvLines.length} active=${rosterNow.roster.length}`);
+      ok(csvLines.some((l) => l.startsWith('1,') && l.includes('张三') && l.includes('zhangsan@example.com') && l.includes('13900000001')), '导出 CSV 含固定列与扩展字段内容（张三）');
+      ok(!csvLines[0].split(',').includes('性别') && !csvLines[0].split(',').includes('兴趣爱好'), '未启用的字段不导出');
+      const disp = csvResp.headers.get('content-disposition') || '';
+      ok(/^attachment;/.test(disp) && /filename\*=UTF-8''/.test(disp) && decodeURIComponent((disp.match(/filename\*=UTF-8''([^;]+)/) || [])[1] || '').endsWith('.csv'), 'CSV 带附件下载头与中文文件名（.csv）', disp);
+
+      // 停用一位成员后：默认导出不含；includeInactive=1 才多一列「状态」并含已停用
+      const targetM = rosterNow.roster.find((m) => m.name === '钱八');
+      await call(admin, 'POST', `/api/roster/${targetM.id}/disable`, {});
+      const csvDef = await (await fetch(base + '/api/roster/export?format=csv', { headers: { Cookie: admin.cookie } })).text();
+      ok(!csvDef.includes(targetM.name), '默认导出不含已停用成员');
+      const csvDResp = await fetch(base + '/api/roster/export?format=csv&includeInactive=1', { headers: { Cookie: admin.cookie } });
+      const csvDLines = (await csvDResp.text()).replace(/^\ufeff/, '').trim().split('\r\n');
+      ok(csvDLines[0].split(',').includes('状态') && csvDLines.some((l) => l.includes(targetM.name) && l.includes('已停用')), 'includeInactive=1：多一列「状态」并含已停用成员', csvDLines[0]);
+      // XLSX 导出
+      const xResp = await fetch(base + '/api/roster/export?format=xlsx&includeInactive=1', { headers: { Cookie: admin.cookie } });
+      const xbuf = Buffer.from(await xResp.arrayBuffer());
+      ok(xResp.status === 200 && /spreadsheetml\.sheet/.test(xResp.headers.get('content-type') || '') && xbuf[0] === 0x50 && xbuf[1] === 0x4b, '导出 XLSX：200、OOXML 类型、ZIP 文件头', JSON.stringify(xbuf.subarray(0, 4)));
+      const xparsed = parseXlsx(xbuf);
+      const xhead = xparsed.rawRows[0];
+      ok(xhead.join('|') === [...expectedHead, '状态'].join('|'), '导出 XLSX 表头：与 CSV 一致 + 状态列', xhead.join('|'));
+      ok(xparsed.dataRows.length === rosterNow.roster.length && xparsed.dataRows.some((r) => r.includes('已停用') && r.includes(targetM.name)) && xparsed.dataRows.some((r) => r[2] === '张三' && r.includes('zhangsan@example.com')), '导出 XLSX 内容正确（含已停用、邮箱/手机文本不变形）', JSON.stringify(xparsed.dataRows).slice(0, 320));
+      const xdisp = xResp.headers.get('content-disposition') || '';
+      ok(/filename\*=UTF-8''/.test(xdisp) && decodeURIComponent((xdisp.match(/filename\*=UTF-8''([^;]+)/) || [])[1] || '').endsWith('.xlsx'), 'XLSX 带附件下载头与中文文件名（.xlsx）', xdisp);
+      await call(admin, 'POST', `/api/roster/${targetM.id}/enable`, {});
+      const auditRes = await call(admin, 'GET', '/api/audit?limit=20');
+      ok((auditRes.json?.logs || auditRes.json?.entries || []).length >= 0 && JSON.stringify(auditRes.json).includes('roster.export'), '导出操作写入审计（roster.export）', auditRes.text.slice(0, 160));
+    }
+
     // MCP 工具：search_students（脱敏）/ preview_roster_import / draft_roster_import / lookup_roster_files
     let mt = await bridge.callTool('search_students', { q: '河南' });
     allToolTexts.push(mt.text);
@@ -1523,7 +1618,7 @@ try {
   d = await demoFetch('GET', '/?demo=1');
   ok(d.status === 200 && /Class Copilot/.test(d.text), 'DEMO_ONLY /?demo=1 返回演示首页');
   d = await demoFetch('GET', '/api/health');
-  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.13.2' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.13.2 storage=memory', d.text.slice(0, 120));
+  ok(d.status === 200 && d.json?.ok === true && d.json?.version === '0.13.3' && d.json?.storage === 'memory', 'DEMO_ONLY 健康检查 version=0.13.3 storage=memory', d.text.slice(0, 120));
   d = await demoFetch('GET', '/api/setup/status');
   ok(d.status === 200 && d.json?.demo === true && d.json?.initialised === true, 'DEMO_ONLY setup/status 标记 demo=true');
   ok(!fs.existsSync(demoDataDir), 'DEMO_ONLY 不创建也不读取 DATA_DIR');

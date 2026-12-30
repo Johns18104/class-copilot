@@ -33,7 +33,8 @@ Node 服务（server/，零 npm 依赖：node:http + node:sqlite + node:crypto�
 | `server/treehole-routes.js` | 匿名树洞路由：投递页信息、投递（蜜罐 + 同 IP 内存冷却 + 入库 + 审计 + 邮件提醒）、班级墙、管理端列表 / 未读摘要 / CSV / 状态与备注 / 删除 |
 | `server/namecheck.js` | 名单核查领域逻辑：文本抽名（顿号/逗号/空白分隔，姓名后吸附学号）、姓名模糊匹配、重名/名单外判定、增量比对 `applyPresent`、点选切换、名单替换保留规则、自动关闭/重开/清除、结果与催办文案、WorkBuddy 识图提示词、导出表格匹配 `buildExportAOA` |
 | `server/namecheck-routes.js` | 名单核查路由：任务 CRUD、点选、比对、名单替换/恢复/移出、名单外与重名处理、关闭/重开/清除、催办文案、识图 API 配置与 OCR 代理、Excel/CSV 解析、老师表格导出 |
-| `server/xlsx.js` | 零依赖表格读写：ZIP（central directory + inflateRawSync/deflateRawSync）与 OOXML `sharedStrings / inlineStr / 数字 / 布尔` 解析，第一张工作表；CSV/TSV 解析；XLSX 生成（inlineStr、按内容估列宽、可选整行填充色） |
+| `server/xlsx.js` | 零依赖表格读写：ZIP（central directory + inflateRawSync/deflateRawSync）与 OOXML `sharedStrings / inlineStr / 数字 / 布尔` 解析，第一张工作表；CSV/TSV 解析（分隔符按前 20 个非空行判断，兼容表格上方有标题行）；XLSX 生成（inlineStr、按内容估列宽、可选整行填充色）；`parseTable` 结果附带 `rawRows` 供名单导入识别表头行 |
+| `server/roster-meta.js` / `roster-import.js` / `roster-routes.js` | 名单扩展字段与表头识别：`detectHeaderRow` 在前 15 行内按已知字段名（精确 + 去掉括号说明/「学生」前缀/末尾数字的保守变体，不做任意子串匹配）找出含「姓名」列的表头行，跳过上方表名/标题；`GET /api/roster/export?format=csv|xlsx`（仅超管；含启用扩展字段与邮箱/手机；`includeInactive=1` 多一列状态；CSV 带 BOM+CRLF 并防公式注入）；导入支持 `headerRow` 手动指定，异常/导入行号按原表行号计算 |
 | `server/demo.js` | 只读演示模式：`createDemoWorld({config, version})` 用 `openMemoryDb()` + 内存文件存储搭建虚构示范班（12 人名单、3 个收集任务 9 个内存生成的极简 PDF / txt、3 个纸质材料任务、1 个信息确认、3 条发送记录、6 条树洞、2 个核对任务、14 条审计），并返回 `createApi({..., demo:true})` 包装后的只读 API |
 | `server/storage.js` | 上传文件存储适配器：`createStorage(config)` 返回统一接口 `put / get / del / ping`；本地磁盘实现（目录 0600、路径越界校验）+ S3 兼容对象存储实现（零依赖 AWS SigV4 签名、虚拟主机 / 路径风格、超时、404 回落本地旧文件） |
 | `server/config.js` | 读取环境变量，给出默认值；对象存储配置校验（缺项拒绝启动） |

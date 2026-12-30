@@ -44,7 +44,7 @@ const untrackedLs = spawnSync('git', ['ls-files', '-z', '--others', '--exclude-s
 });
 const untrackedCount = untrackedLs.status === 0 ? untrackedLs.stdout.toString('utf8').split('\0').filter(Boolean).length : 0;
 const relOut = path.relative(root, outDir).split(path.sep).join('/');
-const DENY_PREFIX = ['.git/', '.workbuddy/', '.github/', 'node_modules/', 'dist-', 'tmp/', 'scripts/private/'];
+const DENY_PREFIX = ['.git/', '.workbuddy/', '.github/', 'node_modules/', 'dist-', 'tmp/', 'scripts/private/', 'scripts/testdata/'];
 // data/、uploads/、data-backup-20261226/ 这类目录在任意层级都不进包（database.js 之类源码不受影响）
 const DENY_SEGMENT = /^(data([-_.].*)?|uploads|backups?)$/i;
 const DENY_NAME = /^(\.env(\..*)?|\.DS_Store|.*\.db|.*\.db-wal|.*\.db-shm|.*\.sqlite3?|.*\.key|.*\.log)$/i;

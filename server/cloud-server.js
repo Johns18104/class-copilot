@@ -22,7 +22,7 @@ const dataDir = process.env.DATA_DIR || process.env.CLOUD_DATA_DIR || path.join(
 const seedFile = process.env.CLOUD_SEED_FILE || path.join(root, 'cloud-seed.json');
 const port = Number(process.env.PORT || 8080);
 const host = process.env.HOST || '0.0.0.0';
-let version = '0.13.2';
+let version = '0.13.3';
 try { version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || version; } catch { /* ignore */ }
 
 const COOKIE = 'cc_cloud';

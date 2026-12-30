@@ -30,7 +30,7 @@ node server/demo-entry.js
 
 ```bash
 curl https://你的演示站/api/health
-# → {"ok":true,"version":"0.13.2","storage":"memory"}
+# → {"ok":true,"version":"0.13.3","storage":"memory"}
 
 curl https://你的演示站/api/demo/openapi.json | head -c 200
 # → {"openapi":"3.0.3",...}
